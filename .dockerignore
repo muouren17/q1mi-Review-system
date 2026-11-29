@@ -1,0 +1,9 @@
+.git
+configs/
+**/.env
+**/.env.*
+**/*.cert
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
