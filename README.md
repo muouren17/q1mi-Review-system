@@ -1,6 +1,6 @@
 # review-service 开发记录
 
-这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，依次记录数据库代码生成、HTTP 和 gRPC 服务注册、评价写入、请求校验和错误处理。
+这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，依次记录数据库代码生成、HTTP 和 gRPC 服务注册、评价写入与校验，以及评价详情、回复、审核和申诉接口。
 
 ## 1. 生成项目和评价接口骨架
 
@@ -302,3 +302,49 @@ make api
 go mod tidy
 go test ./...
 ```
+
+## 14. 扩展评价接口和 HTTP 路由
+
+在 `review.proto` 中补全 `GetReview`，删除初版的 `ListReview` 以及两个空列表消息，再新增商家回复、审核、申诉和按用户查询的 RPC。四个新增的 POST 路由都使用 `body: "*"` 绑定整个请求体。两个 GET 路由分别从路径读取 `reviewID` 和 `userID`。[接口定义](api/review/v1/review.proto)
+
+| RPC | HTTP 路由 | 请求字段及校验 | Proto 声明的响应 |
+| --- | --- | --- | --- |
+| `GetReview` | `GET /v1/review/{reviewID}` | `reviewID` 大于 `0` | `data` 包含一条 `ReviewInfo` |
+| `ReplyReview` | `POST /v1/review/reply` | `reviewID`、`storeID` 大于 `0`，`content` 长度为 `2` 到 `200`，可传图片和视频 | `replyID` |
+| `AuditReview` | `POST /v1/review/audit` | `reviewID`、`status` 大于 `0`，`opUser` 长度至少为 `2` | `reviewID`、`status` |
+| `AppealReview` | `POST /v1/review/appeal` | `reviewID`、`storeID` 大于 `0`，`reason`、`content` 长度为 `2` 到 `200`，可传图片和视频 | `appealID` |
+| `AuditAppeal` | `POST /v1/appeal/audit` | `appealID`、`status` 大于 `0`，`opUser` 长度至少为 `2`，`opRemarks` 为可选字段 | `appealID`、`status` |
+| `ListReviewByUserID` | `GET /v1/{userID}/reviews` | 路径参数 `userID` | `data` 包含多条 `ReviewInfo` |
+
+详情和列表共用新增的 `ReviewInfo` 消息，它包含评价、用户和订单 ID、三项评分、评价内容、图片、视频及状态。创建评价请求中的 `videoIndo` 也改为 `videoInfo`，沿用字段编号 `8`。更新 `CreateReview` 的字段映射，取 `req.VideoInfo` 写入存储模型。[创建和详情的转换](internal/service/review.go)
+
+手写完 Proto 后执行 `make api`，让生成器更新 Go 消息、gRPC 绑定、Kratos HTTP 绑定和 OpenAPI。新增约束继续由第 12 节的中间件读取。[Go 消息](api/review/v1/review.pb.go) · [gRPC 绑定](api/review/v1/review_grpc.pb.go) · [HTTP 绑定](api/review/v1/review_http.pb.go) · [OpenAPI](openapi.yaml)
+
+```bash
+make api
+buf build
+```
+
+## 15. 查询评价详情并保存商家回复
+
+在 `ReviewRepo` 中加入 `GetReview`、`SaveReply` 和 `GetReviewReply`。`GetReview` 按 `review_info.review_id` 调用 `First()` 取一条评价，经用例传给 service，再转换为 `GetReviewReply.Data`。仓储方法 `GetReviewReply` 按 `review_reply_info.reply_id` 读取一条商家回复。[仓储接口和用例](internal/biz/review.go) · [查询实现](internal/data/review.go) · [详情响应](internal/service/review.go)
+
+在 `internal/biz/param.go` 手写 `ReplyParam`，由 `ReplyReview` 把评价 ID、店铺 ID、内容和媒体信息转换为该参数。`CreateReply` 用 Snowflake 生成 `ReplyID`，构造 `model.ReviewReplyInfo` 并交给仓储，service 从保存结果中读取 `ReplyID` 返回。[回复参数](internal/biz/param.go) · [回复用例](internal/biz/review.go) · [回复响应](internal/service/review.go)
+
+`SaveReply` 先按评价 ID 查原评价。查找失败、`HasReply == 1` 或评价所属店铺与参数中的 `StoreID` 不一致时，直接返回错误。通过这些检查后，用 GORM Gen 的 `Query.Transaction` 将两次写入放在同一事务里。[回复事务](internal/data/review.go)
+
+1. 在 `review_reply_info` 中保存回复。
+2. 将对应评价的 `has_reply` 更新为 `1`。任一步返回错误都会回滚事务。
+
+## 16. 接入审核、申诉和用户列表的接口声明
+
+在 `internal/biz/param.go` 定义 `AuditParam`、`AppealParam` 和 `AuditAppealParam`，并在 `ReviewRepo` 和用例中增加审核、申诉、审核申诉和用户列表的方法。用户列表的仓储签名预留了 `offset`、`limit`。这些参数类型和方法均为手写。[业务参数](internal/biz/param.go) · [仓储接口和用例](internal/biz/review.go)
+
+| 接口 | service 层当前进度 |
+| --- | --- |
+| `AuditReview` | 从请求提取 `ReviewID`、`OpUser`、`Status` 并调用用例。成功分支只填 `ReviewID`。 |
+| `AppealReview` | 将申诉请求转换为 `AppealParam` 并调用用例。成功分支返回空响应。 |
+| `AuditAppeal` | 直接返回空响应，`AuditAppealParam` 目前是空结构体。 |
+| `ListReviewByUserID` | 用例调用留在注释中，handler 直接返回空列表响应。 |
+
+当前 `internal/data/review.go` 里的 `AuditReview`、`AppealReview`、`AuditAppeal` 和 `ListReviewByUserID` 只有方法声明。Proto 可以正常生成，但全量运行 `go test ./...` 会报 `missing function body`，这些接口的存储行为待实现。[仓储声明](internal/data/review.go) · [handler 进度](internal/service/review.go)

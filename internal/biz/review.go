@@ -23,6 +23,13 @@ type Review struct {
 type ReviewRepo interface {
 	SaveReview(context.Context, *model.ReviewInfo) (*model.ReviewInfo, error)
 	GetReviewByOrderID(context.Context, int64) ([]*model.ReviewInfo, error)
+	GetReview(context.Context, int64) (*model.ReviewInfo, error)
+	SaveReply(context.Context, *model.ReviewReplyInfo) (*model.ReviewReplyInfo, error)
+	GetReviewReply(context.Context, int64) (*model.ReviewReplyInfo, error)
+	AuditReview(context.Context, *AuditParam) error
+	AppealReview(context.Context, *AppealParam) error
+	AuditAppeal(context.Context, *AuditAppealParam) error
+	ListReviewByUserID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error)
 }
 
 type ReviewUsecase struct {
@@ -52,4 +59,42 @@ func (uc *ReviewUsecase) CreateReview(ctx context.Context, review *model.ReviewI
 
 	// 拼装数据入库
 	return uc.repo.SaveReview(ctx, review)
+}
+
+func (uc *ReviewUsecase) GetReview(ctx context.Context, reviewID int64) (*model.ReviewInfo, error) {
+	uc.logger.DebugContext(ctx, "[biz] GetReview")
+	return uc.repo.GetReview(ctx, reviewID)
+}
+
+func (uc *ReviewUsecase) CreateReply(ctx context.Context, param *ReplyParam) (*model.ReviewReplyInfo, error) {
+	uc.logger.DebugContext(ctx, "[biz] CreateReply")
+	reply := &model.ReviewReplyInfo{
+		ReplyID:   snowflake.GenID(),
+		ReviewID:  param.ReviewID,
+		StoreID:   param.StoreID,
+		Content:   param.Content,
+		PicInfo:   param.PicInfo,
+		VideoInfo: param.VideoInfo,
+	}
+	return uc.repo.SaveReply(ctx, reply)
+}
+
+func (uc *ReviewUsecase) AuditReview(ctx context.Context, param *AuditParam) error {
+	uc.logger.DebugContext(ctx, "[biz] AuditReview")
+	return uc.repo.AuditReview(ctx, param)
+}
+
+func (uc *ReviewUsecase) AppealReview(ctx context.Context, param *AppealParam) error {
+	uc.logger.DebugContext(ctx, "[biz] AppealReview")
+	return uc.repo.AppealReview(ctx, param)
+}
+
+func (uc *ReviewUsecase) AuditAppeal(ctx context.Context, param *AuditAppealParam) error {
+	uc.logger.DebugContext(ctx, "[biz] AuditAppeal")
+	return uc.repo.AuditAppeal(ctx, param)
+}
+
+func (uc *ReviewUsecase) ListReviewByUserID(ctx context.Context, userID int64, offset int, limit int) ([]*model.ReviewInfo, error) {
+	uc.logger.DebugContext(ctx, "[biz] ListReviewByUserID")
+	return uc.repo.ListReviewByUserID(ctx, userID, offset, limit)
 }
