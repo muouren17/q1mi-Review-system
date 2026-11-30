@@ -17,7 +17,10 @@ require (
 	gorm.io/plugin/dbresolver v1.6.2
 )
 
-require gorm.io/driver/sqlite v1.6.0
+require (
+	github.com/bwmarrin/snowflake v0.3.0
+	gorm.io/driver/sqlite v1.6.0
+)
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect

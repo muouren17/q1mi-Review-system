@@ -1,6 +1,6 @@
 # review-service 开发记录
 
-这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，依次记录数据库代码生成、评价写入链路和 HTTP、gRPC 服务注册。
+这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，依次记录数据库代码生成、HTTP 和 gRPC 服务注册，以及创建评价的字段映射、订单查重和 Snowflake ID。
 
 ## 1. 生成项目和评价接口骨架
 
@@ -83,7 +83,7 @@ Kratos CLI 生成的 `ReviewService` 嵌入 `UnimplementedReviewServer`，起初
 
 ## 5. 填写本地 MySQL 连接配置
 
-首次配置时，在项目根目录执行以下命令，从模板创建本地配置。
+从仓库检出项目后，在项目根目录复制示例来创建本地配置。通过 `kratos new` 新建项目时，可以直接编辑脚手架创建的 `configs/config.yaml`。
 
 ```bash
 cp -n configs/example/config.yaml configs/config.yaml
@@ -155,7 +155,7 @@ func (s *ReviewService) CreateReview(ctx context.Context, req *pb.CreateReviewRe
 }
 ```
 
-这段实现目前用于接通调用链，传入的是空模型，保存错误被 `_` 丢弃。请求字段映射、评价 ID 生成和保存错误处理都待补齐。当前 `service` 和 `biz` 直接引用了 `data/model`，这是尚待调整的分层边界。仓库约定由 `biz` 定义领域对象，`data` 负责它与存储模型之间的转换。[分层约定](AGENTS.md)
+这一阶段用空模型接通调用链，保存错误由 `_` 丢弃。第 10、11 节接着补上 ID 生成、订单查重和请求字段映射。
 
 ## 9. 注册服务并生成 Wire 注入代码
 
@@ -178,4 +178,61 @@ make generate
 go build ./...
 ```
 
-目前 `go build ./...` 可通过。`go test ./...` 会检查 `ReviewUsecase.CreateReview` 中的 `slog.DebugContext` 调用，该调用使用了 `%v` 占位符式的参数，触发了日志键值检查。[日志调用](internal/biz/review.go)
+## 10. 接入 Snowflake 评价 ID
+
+在项目根目录添加 Snowflake 依赖。[Go 依赖](go.mod)
+
+```bash
+go get github.com/bwmarrin/snowflake@v0.3.0
+```
+
+编写 `pkg/snowflake/snowflake.go`。`Init` 检查起始日期和机器号，按 `YYYY-MM-DD` 解析日期，把它转换成毫秒时间戳后设为 `sf.Epoch`，再用 `sf.NewNode` 创建节点。`GenID` 调用 `node.Generate().Int64()` 返回评价 ID。当前实现接受 `1` 到 `1023` 的机器号，多实例运行时为每个实例配置不同的机器号。[Snowflake 封装](pkg/snowflake/snowflake.go)
+
+在 `internal/conf/conf.proto` 的 `Bootstrap` 中加入 `Snowflake snowflake = 3;`，再新增下面的消息。运行 `make config`，由 Buf 调用 `protoc-gen-go` 重新生成 `internal/conf/conf.pb.go`。[配置定义](internal/conf/conf.proto) · [生成的配置类型](internal/conf/conf.pb.go)
+
+```proto
+message Snowflake {
+  string start_time = 1;
+  int64 machine_id = 2;
+}
+```
+
+```bash
+make config
+```
+
+在本地 `configs/config.yaml` 中加入与 `server`、`data` 同级的 `snowflake` 配置。下面的日期和机器号是本地运行示例。
+
+```yaml
+snowflake:
+  start_time: "2026-11-30"
+  machine_id: 1
+```
+
+修改 `cmd/review-service/main.go`。在 `c.Scan(&bc)` 之后、`wireApp` 之前初始化 Snowflake 节点，让业务层处理请求时可以直接调用 `GenID`。配置无效时，启动会报错。[启动入口](cmd/review-service/main.go)
+
+```go
+if err := snowflake.Init(bc.Snowflake.GetStartTime(), bc.Snowflake.GetMachineId()); err != nil {
+    panic(err)
+}
+```
+
+## 11. 映射创建请求并按订单查重
+
+在 `biz.ReviewRepo` 中新增 `GetReviewByOrderID(context.Context, int64) ([]*model.ReviewInfo, error)`。在 `internal/data/review.go` 中实现它，使用 GORM Gen 生成的 `OrderID` 查询字段筛选 `review_info`。[仓储接口](internal/biz/review.go) · [仓储实现](internal/data/review.go)
+
+```go
+func (r *reviewRepo) GetReviewByOrderID(ctx context.Context, orderID int64) ([]*model.ReviewInfo, error) {
+    return r.data.Query.ReviewInfo.WithContext(ctx).
+        Where(r.data.Query.ReviewInfo.OrderID.Eq(orderID)).
+        Find()
+}
+```
+
+用例创建评价前先用 `review.OrderID` 查询。查询失败时返回内部错误，已有记录时返回订单已评价的错误。通过查重后调用 `snowflake.GenID()` 填写 `review.ReviewID`，再调用 `repo.SaveReview(ctx, review)` 写入。订单和商品快照的查询目前留在注释里。[创建评价用例](internal/biz/review.go)
+
+更新第 8 节的 `CreateReview`，把请求中的用户、订单、评分、内容及媒体信息填入 `model.ReviewInfo`。Proto 中的 `servicescore`、`expreddscore`、`videoIndo` 分别映射到存储模型的 `ServiceScore`、`ExpressScore`、`VideoInfo`。`anonymous` 从布尔值转为 `0` 或 `1`，构造模型时把 `Status` 设为 `0`。成功时将保存结果的 `ReviewID` 放入响应。[请求转换](internal/service/review.go)
+
+当前查重命中或查询失败时，业务层会返回 `nil, err`。服务层在返回 `err` 前读取 `reviewinfo.ReviewID`，这条分支会触发空指针 panic。`service` 和 `biz` 仍直接使用 `data/model` 中的生成模型。按仓库的分层约定，领域对象由 `biz` 定义，存储模型转换由 `data` 承担。[服务实现](internal/service/review.go) · [分层约定](AGENTS.md)
+
+目前 `go build ./...` 可通过。`go test ./...` 仍会因 `ReviewUsecase.CreateReview` 向 `slog.DebugContext` 传入 `%v` 格式化参数而报错，该 API 接收结构化键值对。[日志调用](internal/biz/review.go)

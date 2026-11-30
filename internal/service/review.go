@@ -20,8 +20,23 @@ func NewReviewService(uc *biz.ReviewUsecase) *ReviewService {
 }
 
 func (s *ReviewService) CreateReview(ctx context.Context, req *pb.CreateReviewRequest) (*pb.CreateReviewReply, error) {
-	reviewinfo, _ := s.uc.CreateReview(ctx, &model.ReviewInfo{})
-	return &pb.CreateReviewReply{ReviewID: reviewinfo.ReviewID}, nil
+	var anonymous int32
+	if req.Anonymous {
+		anonymous = 1
+	}
+	reviewinfo, err := s.uc.CreateReview(ctx, &model.ReviewInfo{
+		UserID:       req.UserID,
+		OrderID:      req.OrderID,
+		Score:        req.Score,
+		ServiceScore: req.Servicescore,
+		ExpressScore: req.Expreddscore,
+		Content:      req.Content,
+		PicInfo:      req.PicInfo,
+		VideoInfo:    req.VideoIndo,
+		Anonymous:    anonymous,
+		Status:       0,
+	})
+	return &pb.CreateReviewReply{ReviewID: reviewinfo.ReviewID}, err
 }
 func (s *ReviewService) UpdateReview(ctx context.Context, req *pb.UpdateReviewRequest) (*pb.UpdateReviewReply, error) {
 	return &pb.UpdateReviewReply{}, nil

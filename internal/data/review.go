@@ -18,3 +18,7 @@ func (r *reviewRepo) SaveReview(ctx context.Context, review *model.ReviewInfo) (
 	err := r.data.Query.ReviewInfo.WithContext(ctx).Save(review)
 	return review, err
 }
+
+func (r *reviewRepo) GetReviewByOrderID(ctx context.Context, orderID int64) ([]*model.ReviewInfo, error) {
+	return r.data.Query.ReviewInfo.WithContext(ctx).Where(r.data.Query.ReviewInfo.OrderID.Eq(orderID)).Find()
+}
