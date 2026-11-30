@@ -1,6 +1,6 @@
 # review-service 开发记录
 
-这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，依次记录数据库代码生成、HTTP 和 gRPC 服务注册，以及创建评价的字段映射、订单查重和 Snowflake ID。
+这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，依次记录数据库代码生成、HTTP 和 gRPC 服务注册、评价写入、请求校验和错误处理。
 
 ## 1. 生成项目和评价接口骨架
 
@@ -55,13 +55,13 @@ message CreateReviewReply {
 
 ## 3. 重新生成接口绑定
 
-用 Kratos CLI 可以复现当前仓库的接口绑定。它调用 `protoc` 和生成插件。执行前确保 `protoc` 和 Go 的二进制安装目录在 `PATH` 中。生成插件可通过 `kratos upgrade` 安装。改完 Proto 后，在项目根目录执行以下命令。
+初版接口绑定用 Kratos CLI 生成。它调用 `protoc` 和生成插件。执行前确保 `protoc` 和 Go 的二进制安装目录在 `PATH` 中。生成插件可通过 `kratos upgrade` 安装。改完初版 Proto 后，在项目根目录执行以下命令。
 
 ```bash
 kratos proto client api/review/v1/review.proto
 ```
 
-项目模板也提供基于 Buf 的 `make api` 来生成这些文件。首次安装 Buf 可以运行 `make init`。
+第 12 节接入 Protovalidate 后，用项目模板的 `make api` 生成这些文件。首次安装 Buf 可以运行 `make init`。
 
 | 自动生成的文件 | 用途 |
 | --- | --- |
@@ -231,8 +231,74 @@ func (r *reviewRepo) GetReviewByOrderID(ctx context.Context, orderID int64) ([]*
 
 用例创建评价前先用 `review.OrderID` 查询。查询失败时返回内部错误，已有记录时返回订单已评价的错误。通过查重后调用 `snowflake.GenID()` 填写 `review.ReviewID`，再调用 `repo.SaveReview(ctx, review)` 写入。订单和商品快照的查询目前留在注释里。[创建评价用例](internal/biz/review.go)
 
-更新第 8 节的 `CreateReview`，把请求中的用户、订单、评分、内容及媒体信息填入 `model.ReviewInfo`。Proto 中的 `servicescore`、`expreddscore`、`videoIndo` 分别映射到存储模型的 `ServiceScore`、`ExpressScore`、`VideoInfo`。`anonymous` 从布尔值转为 `0` 或 `1`，构造模型时把 `Status` 设为 `0`。成功时将保存结果的 `ReviewID` 放入响应。[请求转换](internal/service/review.go)
+更新第 8 节的 `CreateReview`，把请求中的用户、订单、评分、内容及媒体信息填入 `model.ReviewInfo`。初版 Proto 中的 `servicescore`、`expreddscore`、`videoIndo` 分别映射到存储模型的 `ServiceScore`、`ExpressScore`、`VideoInfo`。`anonymous` 从布尔值转为 `0` 或 `1`，构造模型时把 `Status` 设为 `0`。成功时将保存结果的 `ReviewID` 放入响应。[请求转换](internal/service/review.go)
 
-当前查重命中或查询失败时，业务层会返回 `nil, err`。服务层在返回 `err` 前读取 `reviewinfo.ReviewID`，这条分支会触发空指针 panic。`service` 和 `biz` 仍直接使用 `data/model` 中的生成模型。按仓库的分层约定，领域对象由 `biz` 定义，存储模型转换由 `data` 承担。[服务实现](internal/service/review.go) · [分层约定](AGENTS.md)
+这一阶段的 `service` 和 `biz` 直接使用 `data/model` 中的生成模型。按仓库的分层约定，领域对象由 `biz` 定义，存储模型转换由 `data` 承担。[分层约定](AGENTS.md)
 
-目前 `go build ./...` 可通过。`go test ./...` 仍会因 `ReviewUsecase.CreateReview` 向 `slog.DebugContext` 传入 `%v` 格式化参数而报错，该 API 接收结构化键值对。[日志调用](internal/biz/review.go)
+## 12. 用 Protovalidate 校验创建评价请求
+
+在 `buf.yaml` 的 `deps` 中追加 `buf.build/bufbuild/protovalidate`。在 `review.proto` 导入 `buf/validate/validate.proto`，然后给 `CreateReviewRequest` 的以下字段加校验注解。用户和订单 ID 必须大于 `0`，三项评分只接受 `1` 到 `5`，评价内容长度为 `8` 到 `255`。[Buf 依赖](buf.yaml) · [请求定义](api/review/v1/review.proto)
+
+```proto
+int64 userID = 1 [(buf.validate.field).int64 = {gt: 0}];
+int64 orderID = 2 [(buf.validate.field).int64 = {gt: 0}];
+int32 score = 3 [(buf.validate.field).int32 = {in: [1, 2, 3, 4, 5]}];
+int32 servicescore = 4 [(buf.validate.field).int32 = {in: [1, 2, 3, 4, 5]}];
+int32 expressscore = 5 [(buf.validate.field).int32 = {in: [1, 2, 3, 4, 5]}];
+string content = 6 [(buf.validate.field).string = {min_len: 8, max_len: 255}];
+```
+
+物流评分由 `expreddscore` 改为 `expressscore`，沿用字段编号 `5`。HTTP JSON 请求使用 `expressscore`，服务层对应取 `req.Expressscore`，再写入模型的 `ExpressScore`。验证 HTTP 时，`userID` 和 `orderID` 用 JSON 数字传入，例如 `"orderID": 42`。[服务层字段映射](internal/service/review.go)
+
+从脚手架复现时，在加入 Proto 依赖后执行以下命令。`buf dep update` 生成依赖锁文件 `buf.lock`，`make api` 根据 Proto 更新接口绑定和 OpenAPI。Go 运行时使用 `buf.build/go/protovalidate` 校验这些规则。[生成的依赖锁](buf.lock) · [生成的 API 描述](openapi.yaml)
+
+```bash
+buf dep update
+make api
+go get buf.build/go/protovalidate@v1.3.0
+```
+
+手写 `internal/server/validate.go`。由 Kratos 的 `validate.Validator` 包装 `protovalidate.Validate`，在请求进入 handler 前校验 Proto 消息。[校验中间件](internal/server/validate.go)
+
+```go
+func requestValidator() middleware.Middleware {
+    return validate.Validator(func(value any) error {
+        message, ok := value.(proto.Message)
+        if !ok {
+            return nil
+        }
+        return protovalidate.Validate(message)
+    })
+}
+```
+
+在 `NewHTTPServer` 和 `NewGRPCServer` 的中间件列表中，将 `requestValidator()` 加在 `recovery.Recovery()` 后面。校验失败时，HTTP 返回 `400` 和 `VALIDATOR`，gRPC 返回 `InvalidArgument`。[HTTP 接入](internal/server/http.go) · [gRPC 接入](internal/server/grpc.go)
+
+## 13. 返回明确的创建评价错误
+
+手写 `api/review/v1/error_reason.proto`，在 `api.review.v1` 包中定义以下枚举。运行 `make api` 会生成 `error_reason.pb.go`。当前业务层把同名字符串传给 Kratos 错误构造函数。[错误原因定义](api/review/v1/error_reason.proto) · [生成的错误枚举](api/review/v1/error_reason.pb.go)
+
+```proto
+enum ErrorReason {
+  ERROR_REASON_UNSPECIFIED = 0;
+  REVIEW_ALREADY_EXISTS = 1;
+  REVIEW_STORAGE_FAILED = 2;
+}
+```
+
+在 `ReviewUsecase.CreateReview` 中使用 Kratos 的 `errors` 包。订单查询失败时返回 `errors.InternalServer("REVIEW_STORAGE_FAILED", "数据库存储失败")`，查到已有评价时返回 `errors.BadRequest("REVIEW_ALREADY_EXISTS", "该订单已评价")`。日志调用简化为 `uc.logger.DebugContext(ctx, "[biz] CreateReview")`，解决了之前 `go test` 的日志参数检查错误。[创建评价用例](internal/biz/review.go)
+
+在 `ReviewService.CreateReview` 调用用例后先检查 `err`。这样即使业务层返回 `nil, err`，服务层也能直接返回错误。读取 `ReviewID` 的操作放在成功分支，修复了重复评价时的空指针。[服务层返回逻辑](internal/service/review.go)
+
+```go
+if err != nil {
+    return nil, err
+}
+return &pb.CreateReviewReply{ReviewID: reviewinfo.ReviewID}, nil
+```
+
+```bash
+make api
+go mod tidy
+go test ./...
+```

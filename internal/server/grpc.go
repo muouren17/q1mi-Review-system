@@ -11,7 +11,7 @@ import (
 
 // NewGRPCServer constructs the gRPC server.
 func NewGRPCServer(c *conf.Server, reviewer *service.ReviewService) *grpc.Server {
-	opts := []grpc.ServerOption{grpc.Middleware(recovery.Recovery())}
+	opts := []grpc.ServerOption{grpc.Middleware(recovery.Recovery(), requestValidator())}
 	transport := c.GetGrpc()
 	if network := transport.GetNetwork(); network != "" {
 		opts = append(opts, grpc.Network(network))

@@ -11,7 +11,7 @@ import (
 
 // NewHTTPServer constructs the HTTP server.
 func NewHTTPServer(c *conf.Server, reviewer *service.ReviewService) *http.Server {
-	opts := []http.ServerOption{http.Middleware(recovery.Recovery())}
+	opts := []http.ServerOption{http.Middleware(recovery.Recovery(), requestValidator())}
 	transport := c.GetHttp()
 	if network := transport.GetNetwork(); network != "" {
 		opts = append(opts, http.Network(network))

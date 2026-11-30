@@ -3,6 +3,7 @@ syntax = "proto3";
 package api.review.v1;
 
 import "google/api/annotations.proto";
+import "buf/validate/validate.proto";
 
 option go_package = "review-service/api/review/v1;v1";
 option java_multiple_files = true;
@@ -22,12 +23,12 @@ service Review {
 }
 
 message CreateReviewRequest {
-	int64 userID = 1;
-	int64 orderID = 2;
-	int32 score = 3;
-	int32 servicescore=4;
-	int32 expreddscore=5;
-	string content=6;
+	int64 userID = 1 [(buf.validate.field).int64 = {gt:0}];
+	int64 orderID = 2 [(buf.validate.field).int64 = {gt:0}];
+	int32 score = 3 [(buf.validate.field).int32 = {in:[1,2,3,4,5]}];
+	int32 servicescore=4 [(buf.validate.field).int32 = {in:[1,2,3,4,5]}];
+	int32 expressscore=5 [(buf.validate.field).int32 = {in:[1,2,3,4,5]}];
+	string content=6 [(buf.validate.field).string = {min_len:8,max_len:255}];
 	string picInfo=7;
 	string videoIndo=8;
 	bool anonymous=9;

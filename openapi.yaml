@@ -44,7 +44,7 @@ components:
                 servicescore:
                     type: integer
                     format: int32
-                expreddscore:
+                expressscore:
                     type: integer
                     format: int32
                 content:

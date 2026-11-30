@@ -2,12 +2,12 @@ package biz
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"review-service/internal/data/model"
 	"review-service/pkg/snowflake"
 	"time"
+
+	"github.com/go-kratos/kratos/v3/errors"
 )
 
 type Review struct {
@@ -35,15 +35,15 @@ func NewReviewUsecase(repo ReviewRepo, logger *slog.Logger) *ReviewUsecase {
 }
 
 func (uc *ReviewUsecase) CreateReview(ctx context.Context, review *model.ReviewInfo) (*model.ReviewInfo, error) {
-	uc.logger.DebugContext(ctx, "[biz] CreateReview, req:%v", review)
+	uc.logger.DebugContext(ctx, "[biz] CreateReview")
 	// 数据校验
 	// 评价是否已存在
 	reviews, err := uc.repo.GetReviewByOrderID(ctx, review.OrderID)
 	if err != nil {
-		return nil, errors.New("内部错误")
+		return nil, errors.InternalServer("REVIEW_STORAGE_FAILED", "数据库存储失败")
 	}
 	if len(reviews) > 0 {
-		return nil, fmt.Errorf("该订单%v已有评论，不可再次评论", review.OrderID)
+		return nil, errors.BadRequest("REVIEW_ALREADY_EXISTS", "该订单已评价")
 	}
 	// 生成reviewID
 	review.ReviewID = snowflake.GenID()

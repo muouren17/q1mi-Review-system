@@ -29,14 +29,17 @@ func (s *ReviewService) CreateReview(ctx context.Context, req *pb.CreateReviewRe
 		OrderID:      req.OrderID,
 		Score:        req.Score,
 		ServiceScore: req.Servicescore,
-		ExpressScore: req.Expreddscore,
+		ExpressScore: req.Expressscore,
 		Content:      req.Content,
 		PicInfo:      req.PicInfo,
 		VideoInfo:    req.VideoIndo,
 		Anonymous:    anonymous,
 		Status:       0,
 	})
-	return &pb.CreateReviewReply{ReviewID: reviewinfo.ReviewID}, err
+	if err != nil {
+		return nil, err
+	}
+	return &pb.CreateReviewReply{ReviewID: reviewinfo.ReviewID}, nil
 }
 func (s *ReviewService) UpdateReview(ctx context.Context, req *pb.UpdateReviewRequest) (*pb.UpdateReviewReply, error) {
 	return &pb.UpdateReviewReply{}, nil
