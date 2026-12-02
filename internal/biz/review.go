@@ -27,8 +27,8 @@ type ReviewRepo interface {
 	SaveReply(context.Context, *model.ReviewReplyInfo) (*model.ReviewReplyInfo, error)
 	GetReviewReply(context.Context, int64) (*model.ReviewReplyInfo, error)
 	AuditReview(context.Context, *AuditParam) error
-	AppealReview(context.Context, *AppealParam) error
-	AuditAppeal(context.Context, *AuditAppealParam) error
+	AppealReview(context.Context, *AppealParam) (*model.ReviewAppealInfo, error)
+	AuditAppeal(context.Context, *AuditAppealParam) (int64, int32, error)
 	ListReviewByUserID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error)
 }
 
@@ -84,12 +84,12 @@ func (uc *ReviewUsecase) AuditReview(ctx context.Context, param *AuditParam) err
 	return uc.repo.AuditReview(ctx, param)
 }
 
-func (uc *ReviewUsecase) AppealReview(ctx context.Context, param *AppealParam) error {
+func (uc *ReviewUsecase) AppealReview(ctx context.Context, param *AppealParam) (*model.ReviewAppealInfo, error) {
 	uc.logger.DebugContext(ctx, "[biz] AppealReview")
 	return uc.repo.AppealReview(ctx, param)
 }
 
-func (uc *ReviewUsecase) AuditAppeal(ctx context.Context, param *AuditAppealParam) error {
+func (uc *ReviewUsecase) AuditAppeal(ctx context.Context, param *AuditAppealParam) (int64, int32, error) {
 	uc.logger.DebugContext(ctx, "[biz] AuditAppeal")
 	return uc.repo.AuditAppeal(ctx, param)
 }

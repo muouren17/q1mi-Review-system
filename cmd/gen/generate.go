@@ -84,7 +84,7 @@ func main() {
 
 	// 从连接的数据库为所有表生成Model结构体和CRUD代码
 	// 也可以手动指定需要生成代码的数据表
-	g.ApplyBasic(g.GenerateModel("review_info"), g.GenerateModel("review_appeal_info "), g.GenerateModel("review_reply_info"))
+	g.ApplyBasic(g.GenerateModel("review_info"), g.GenerateModel("review_appeal_info"), g.GenerateModel("review_reply_info"))
 
 	// 执行并生成代码
 	g.Execute()

@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const TableNameReviewAppealInfo = "review_appeal_info "
+const TableNameReviewAppealInfo = "review_appeal_info"
 
 // ReviewAppealInfo 评价商家申诉表
 type ReviewAppealInfo struct {

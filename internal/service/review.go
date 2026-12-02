@@ -96,14 +96,27 @@ func (s *ReviewService) AppealReview(ctx context.Context, req *pb.AppealReviewRe
 		PicInfo:   req.PicInfo,
 		VideoInfo: req.VideoInfo,
 	}
-	err := s.uc.AppealReview(ctx, param)
+	ret, err := s.uc.AppealReview(ctx, param)
 	if err != nil {
 		return nil, err
 	}
-	return &pb.AppealReviewReply{}, nil
+	return &pb.AppealReviewReply{
+		AppealID: ret.AppealID,
+	}, nil
 }
 func (s *ReviewService) AuditAppeal(ctx context.Context, req *pb.AuditAppealRequest) (*pb.AuditAppealReply, error) {
-	return &pb.AuditAppealReply{}, nil
+	param := &biz.AuditAppealParam{
+		AppealID: req.AppealID,
+		ReviewID: req.ReviewID,
+		Status:   req.Status,
+		OpUser:   req.OpUser,
+		OpReason: req.OpReason,
+	}
+	appealID, status, err := s.uc.AuditAppeal(ctx, param)
+	if err != nil {
+		return nil, err
+	}
+	return &pb.AuditAppealReply{AppealID: appealID, Status: status}, nil
 }
 func (s *ReviewService) ListReviewByUserID(ctx context.Context, req *pb.ListReviewByUserIDRequest) (*pb.ListReviewByUserIDReply, error) {
 	// reviews, err := s.uc.ListReviewByUserID(ctx, req.UserID, 0, 0)

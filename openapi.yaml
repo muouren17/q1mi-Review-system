@@ -167,10 +167,14 @@ components:
             properties:
                 appealID:
                     type: string
+                reviewID:
+                    type: string
                 status:
                     type: integer
                     format: int32
                 opUser:
+                    type: string
+                opReason:
                     type: string
                 opRemarks:
                     type: string
@@ -192,6 +196,10 @@ components:
                     type: integer
                     format: int32
                 opUser:
+                    type: string
+                opReason:
+                    type: string
+                opRemarks:
                     type: string
         api.review.v1.CreateReviewReply:
             type: object

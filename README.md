@@ -1,6 +1,6 @@
 # review-service 开发记录
 
-这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，记录数据库代码生成、HTTP 和 gRPC 接入、评价写入与校验、评价详情和回复，以及 Consul 服务注册。
+这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，记录数据库代码生成、HTTP 和 gRPC 接入、评价写入与校验、评价详情和回复、Consul 注册，以及商家申诉与审核。
 
 ## 当前接口与构建
 
@@ -114,13 +114,13 @@ g := gen.NewGenerator(gen.Config{
 g.UseDB(connectDB(bc.Data.Database))
 g.ApplyBasic(
     g.GenerateModel("review_info"),
-    g.GenerateModel("review_appeal_info "),
+    g.GenerateModel("review_appeal_info"),
     g.GenerateModel("review_reply_info"),
 )
 g.Execute()
 ```
 
-运行前需要准备已有的评价表、商家申诉表和商家回复表。仓库目前缺少建表 SQL，可通过生成的模型查看字段和列名。源码中的申诉表名 `review_appeal_info ` 带尾部空格，运行前按实际表名核对 `GenerateModel` 的参数。[存储模型目录](internal/data/model/)
+运行前需要准备已有的评价表、商家申诉表和商家回复表。仓库目前缺少建表 SQL，可通过生成的模型查看字段和列名。[存储模型目录](internal/data/model/)
 
 从项目根目录执行下面的命令。进入 `cmd/gen` 是为了让相对输出路径指向项目的 `internal/data/query`。
 
@@ -315,7 +315,7 @@ go test ./...
 
 在 `review.proto` 中补全 `GetReview`，删除初版的 `ListReview` 以及两个空列表消息，再新增商家回复、审核、申诉和按用户查询的 RPC。四个新增的 POST 路由都使用 `body: "*"` 绑定整个请求体。两个 GET 路由分别从路径读取 `reviewID` 和 `userID`。[接口定义](api/review/v1/review.proto)
 
-| RPC | HTTP 路由 | 请求字段及校验 | Proto 声明的响应 |
+| RPC | HTTP 路由 | 此阶段新增的请求字段及校验 | Proto 声明的响应 |
 | --- | --- | --- | --- |
 | `GetReview` | `GET /v1/review/{reviewID}` | `reviewID` 大于 `0` | `data` 包含一条 `ReviewInfo` |
 | `ReplyReview` | `POST /v1/review/reply` | `reviewID`、`storeID` 大于 `0`，`content` 长度为 `2` 到 `200`，可传图片和视频 | `replyID` |
@@ -348,14 +348,14 @@ buf build
 
 在 `internal/biz/param.go` 定义 `AuditParam`、`AppealParam` 和 `AuditAppealParam`，并在 `ReviewRepo` 和用例中增加审核、申诉、审核申诉和用户列表的方法。用户列表的仓储签名预留了 `offset`、`limit`。这些参数类型和方法均为手写。[业务参数](internal/biz/param.go) · [仓储接口和用例](internal/biz/review.go)
 
-| 接口 | service 层当前进度 |
+| 接口 | service 层在占位阶段的实现 |
 | --- | --- |
 | `AuditReview` | 从请求提取 `ReviewID`、`OpUser`、`Status` 并调用用例。成功分支只填 `ReviewID`。 |
 | `AppealReview` | 将申诉请求转换为 `AppealParam` 并调用用例。成功分支返回空响应。 |
-| `AuditAppeal` | 直接返回空响应，`AuditAppealParam` 目前是空结构体。 |
+| `AuditAppeal` | 直接返回空响应，`AuditAppealParam` 是空结构体。 |
 | `ListReviewByUserID` | 用例调用留在注释中，handler 直接返回空列表响应。 |
 
-最初四个仓储方法只有声明，编译时会报 `missing function body`。随后为 `AuditReview`、`AppealReview` 和 `AuditAppeal` 加入 `return nil`，为 `ListReviewByUserID` 加入 `return nil, nil`，使项目恢复编译。审核、申诉的写入和用户列表查询仍待实现。[仓储方法](internal/data/review.go) · [handler 进度](internal/service/review.go)
+最初四个仓储方法只有声明，编译时会报 `missing function body`。随后为 `AuditReview`、`AppealReview` 和 `AuditAppeal` 加入 `return nil`，为 `ListReviewByUserID` 加入 `return nil, nil`，使项目恢复编译。第 20、21 节补上申诉和申诉审核的写入，评价审核和用户列表目前仍使用占位返回。[仓储方法](internal/data/review.go) · [handler 进度](internal/service/review.go)
 
 ## 17. 接入 Consul 服务注册
 
@@ -410,4 +410,67 @@ go run ./cmd/review-service -conf ./configs/config.yaml
 
 ```bash
 curl -fsS http://127.0.0.1:8500/v1/agent/services
+```
+
+## 18. 接入共享 API 子模块
+
+从脚手架新建项目并初始化 Git 后，执行下面的命令，将共享接口仓库登记在 `third_party/evaluation-apis`。Git 会写入 `.gitmodules` 并记录子模块提交。[子模块声明](.gitmodules)
+
+```bash
+git submodule add https://github.com/muouren17/evaluation-apis.git third_party/evaluation-apis
+```
+
+在 `go.mod` 中加入本地 `replace`。新增对其他服务的调用时，通过共享模块路径导入 Go 绑定，例如商家接口使用 `github.com/muouren17/evaluation-apis/api/business/v1`。[模块配置](go.mod) · [共享接口说明](third_party/evaluation-apis/README.md)
+
+```text
+replace github.com/muouren17/evaluation-apis => ./third_party/evaluation-apis
+```
+
+本服务的 HTTP、gRPC 和 handler 使用 `review-service/api/review/v1`。修改评价接口时，编辑本地 `api/review/v1/*.proto`，在项目根目录执行 `make api` 生成本服务的绑定和 OpenAPI。[HTTP 接入](internal/server/http.go) · [gRPC 接入](internal/server/grpc.go) · [本地生成配置](buf.gen.yaml)
+
+本阶段把子模块更新到 `c694260`。共享仓库同步了评价审核字段，并发布商家服务的 `ReplyReview`、`AppealReview` 以及运营服务的 `AuditAppeal`，各自带有生成的 Go 绑定。[共享评价 Proto](third_party/evaluation-apis/api/review/v1/review.proto) · [共享商家 Proto](third_party/evaluation-apis/api/business/v1/business.proto) · [共享运营 Proto](third_party/evaluation-apis/api/operation/v1/operation.proto)
+
+## 19. 修正申诉表名和审核请求
+
+在 `cmd/gen/generate.go` 中将申诉表名改为 `review_appeal_info`，去掉原有尾部空格。按第 6 节运行生成器，GORM Gen 会生成文件名同样去掉尾部空格的申诉模型和查询。移除旧的带空格文件，保留新生成的 `review_appeal_info.gen.go`。[生成器源码](cmd/gen/generate.go) · [生成模型](internal/data/model/review_appeal_info.gen.go) · [生成查询](internal/data/query/review_appeal_info.gen.go)
+
+在本地 `review.proto` 手写审核字段。`AuditReviewRequest` 增加长度至少为 `2` 的 `opReason`（字段 `4`）和可选 `opRemarks`（字段 `5`）。`AuditAppealRequest` 增加待审核的 `reviewID` 和 `opReason`，字段编号和校验规则如下。[审核请求](api/review/v1/review.proto)
+
+```proto
+message AuditAppealRequest {
+    int64 appealID = 1 [(buf.validate.field).int64 = {gt: 0}];
+    int64 reviewID = 2 [(buf.validate.field).int64 = {gt: 0}];
+    int32 status = 3 [(buf.validate.field).int32 = {gt: 0}];
+    string opUser = 4 [(buf.validate.field).string = {min_len: 2}];
+    string opReason = 5 [(buf.validate.field).string = {min_len: 2}];
+    optional string opRemarks = 6;
+}
+```
+
+运行 `make api` 更新本服务的 Go 绑定和 `openapi.yaml`。这次改动重新分配了申诉审核请求的字段编号，使用旧版绑定的 gRPC 调用方需要同步 Proto 并重新生成客户端。[生成的 Go 消息](api/review/v1/review.pb.go) · [生成的 OpenAPI](openapi.yaml)
+
+## 20. 保存商家申诉并返回申诉 ID
+
+把 `ReviewRepo.AppealReview` 和 `ReviewUsecase.AppealReview` 的返回类型改为 `(*model.ReviewAppealInfo, error)`。`AppealReview` handler 仍将请求转换为 `biz.AppealParam`，成功时将查回的 `AppealID` 放进 `AppealReviewReply`。[用例签名](internal/biz/review.go) · [申诉响应](internal/service/review.go)
+
+在 `internal/data/review.go` 中用 Snowflake 创建候选申诉 ID，初始状态设为 `10`（待审核）。仓储在同一事务中执行以下步骤。[申诉事务](internal/data/review.go)
+
+1. 用 `OnConflict{DoNothing: true}` 尝试插入申诉。
+2. 按 `review_id`、`store_id` 和待审核状态更新申诉原因、内容、图片及视频。
+3. 按评价和店铺查回记录。仍待审核时返回这条记录，已审核时返回错误并回滚。重复提交待审核申诉时返回原有 `AppealID`。
+
+复现重复提交时，数据库需要在 `review_appeal_info` 上约束 `(review_id, store_id)` 唯一，第二次插入才会触发冲突处理。此约束来自实际表结构，仓库目前缺少建表 SQL。[申诉模型](internal/data/model/review_appeal_info.gen.go)
+
+## 21. 审核申诉并隐藏原评价
+
+在 `internal/biz/param.go` 为 `AuditAppealParam` 增加 `AppealID`、`ReviewID`、`Status`、`OpUser` 和 `OpReason`。handler 从请求构造该参数，调用用例和仓储，返回审核后的申诉 ID 与状态。[业务参数](internal/biz/param.go) · [审核 handler](internal/service/review.go)
+
+在 `AuditAppeal` 的事务中先按 `AppealID` 查询申诉。记录不存在或状态大于 `10` 时返回错误。随后按申诉 ID、评价 ID 和待审核状态做条件更新，写入 `status` 和 `op_user`。更新行数为 `0` 时返回“申诉状态已变化或评价 ID 不匹配”。[审核事务](internal/data/review.go)
+
+当申诉状态更新为 `20`（申诉通过）时，在同一事务中将原评价的状态改为 `40`（隐藏）。如果更新行数为 `0`，再查询原评价以确认它已经隐藏。查不到评价或状态仍未隐藏时回滚事务。[原评价的状态处理](internal/data/review.go)
+
+当前 `opReason` 已传给业务参数，`opRemarks` 已定义为请求的可选字段，审核原因和备注的持久化仍待接入。[请求转换](internal/service/review.go) · [审核写入](internal/data/review.go)
+
+```bash
+go test ./...
 ```
