@@ -3,7 +3,7 @@ package service
 import (
 	"context"
 
-	pb "github.com/muouren17/evaluation-apis/api/review/v1"
+	pb "review-service/api/review/v1"
 	"review-service/internal/biz"
 	"review-service/internal/data/model"
 )

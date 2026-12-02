@@ -1,5 +1,4 @@
 VERSION := $(shell git describe --tags --always 2>/dev/null)
-API_DIR := third_party/evaluation-apis
 
 .PHONY: init
 # init env
@@ -12,13 +11,13 @@ config:
 	buf generate --template buf.gen.config.yaml
 
 .PHONY: api
-# generate this service's OpenAPI document from the shared proto
+# generate api proto
 api:
-	@test -f "$(API_DIR)/buf.gen.openapi.yaml" || { \
-		echo "Run git submodule update --init --recursive to fetch the shared API."; \
-		exit 1; \
-	}
-	cd "$(API_DIR)" && buf generate --template buf.gen.openapi.yaml --path api/review/v1 --output "$(CURDIR)"
+	@if [ -n "$$(find api -type f -name '*.proto' -print -quit)" ]; then \
+		buf generate --template buf.gen.yaml; \
+	else \
+		echo "No API proto files found. Skipping API generation."; \
+	fi
 
 .PHONY: build
 # build

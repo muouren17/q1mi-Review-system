@@ -1,7 +1,7 @@
 package server
 
 import (
-	v1 "github.com/muouren17/evaluation-apis/api/review/v1"
+	v1 "review-service/api/review/v1"
 	"review-service/internal/conf"
 	"review-service/internal/service"
 

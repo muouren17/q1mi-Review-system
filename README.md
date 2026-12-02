@@ -4,18 +4,11 @@
 
 ## 当前接口与构建
 
-公开 Proto 和生成的 Go 绑定由 [evaluation-apis](https://github.com/muouren17/evaluation-apis) 统一维护。本服务的 Proto 位于子模块的 `api/review/v1`。
+本服务从 [`api/review/v1`](api/review/v1) 导入自己的评价接口。`make api` 读取本地 Proto，生成 Go 绑定和 `openapi.yaml`。`make config` 生成内部配置绑定。
 
-克隆服务后，使用有权读取共享仓库的 GitHub 凭据初始化子模块，再运行测试。
+调用其他服务时，从 [evaluation-apis](https://github.com/muouren17/evaluation-apis) 子模块导入对应的 Go 包。使用前运行 `git submodule update --init --recursive`，并确认 GitHub 凭据能读取该仓库。
 
-```bash
-git submodule update --init --recursive
-go test ./...
-```
-
-修改接口时，在共享仓库运行 `buf generate` 并推送 Proto 和生成代码，再更新此服务的子模块提交。`make api` 从当前子模块提交生成本服务的 `openapi.yaml`，`make config` 生成内部配置绑定。
-
-以下开发记录保留了迁移前从脚手架搭建服务时使用的目录结构和命令。
+对外发布接口变更时，把本地 Proto 的改动同步到共享仓库对应目录，保留共享仓库的 `go_package`。在共享仓库运行 `buf generate` 并推送，再由调用方更新子模块提交。
 
 ## 1. 生成项目和评价接口骨架
 
@@ -27,11 +20,11 @@ cd review-service
 kratos proto add api/review/v1/review.proto
 ```
 
-`kratos new` 从模板生成项目骨架，包括 `cmd/review-service/` 下的入口和 Wire 文件，以及 `internal/server/` 下的服务启动代码。`kratos proto add` 再生成 `Review` 服务的五个 RPC 声明及其空消息。[评价接口文件](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/review.proto)
+`kratos new` 从模板生成项目骨架，包括 `cmd/review-service/` 下的入口和 Wire 文件，以及 `internal/server/` 下的服务启动代码。`kratos proto add` 再生成 `Review` 服务的五个 RPC 声明及其空消息。[评价接口文件](api/review/v1/review.proto)
 
 ## 2. 手写创建评价的接口
 
-在 `review.proto` 的 `package` 声明下面补上 HTTP 注解的依赖。项目模板的 `buf.yaml` 已声明 Google APIs 依赖。[Buf 配置](https://github.com/muouren17/evaluation-apis/blob/main/buf.yaml)
+在 `review.proto` 的 `package` 声明下面补上 HTTP 注解的依赖。项目模板的 `buf.yaml` 已声明 Google APIs 依赖。[Buf 配置](buf.yaml)
 
 ```proto
 import "google/api/annotations.proto";
@@ -252,7 +245,7 @@ func (r *reviewRepo) GetReviewByOrderID(ctx context.Context, orderID int64) ([]*
 
 ## 12. 用 Protovalidate 校验创建评价请求
 
-在 `buf.yaml` 的 `deps` 中追加 `buf.build/bufbuild/protovalidate`。在 `review.proto` 导入 `buf/validate/validate.proto`，然后给 `CreateReviewRequest` 的以下字段加校验注解。用户和订单 ID 必须大于 `0`，三项评分只接受 `1` 到 `5`，评价内容长度为 `8` 到 `255`。[Buf 依赖](https://github.com/muouren17/evaluation-apis/blob/main/buf.yaml) · [请求定义](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/review.proto)
+在 `buf.yaml` 的 `deps` 中追加 `buf.build/bufbuild/protovalidate`。在 `review.proto` 导入 `buf/validate/validate.proto`，然后给 `CreateReviewRequest` 的以下字段加校验注解。用户和订单 ID 必须大于 `0`，三项评分只接受 `1` 到 `5`，评价内容长度为 `8` 到 `255`。[Buf 依赖](buf.yaml) · [请求定义](api/review/v1/review.proto)
 
 ```proto
 int64 userID = 1 [(buf.validate.field).int64 = {gt: 0}];
@@ -265,7 +258,7 @@ string content = 6 [(buf.validate.field).string = {min_len: 8, max_len: 255}];
 
 物流评分由 `expreddscore` 改为 `expressscore`，沿用字段编号 `5`。HTTP JSON 请求使用 `expressscore`，服务层对应取 `req.Expressscore`，再写入模型的 `ExpressScore`。验证 HTTP 时，`userID` 和 `orderID` 用 JSON 数字传入，例如 `"orderID": 42`。[服务层字段映射](internal/service/review.go)
 
-从脚手架复现时，在加入 Proto 依赖后执行以下命令。`buf dep update` 生成依赖锁文件 `buf.lock`，`make api` 根据 Proto 更新接口绑定和 OpenAPI。Go 运行时使用 `buf.build/go/protovalidate` 校验这些规则。[生成的依赖锁](https://github.com/muouren17/evaluation-apis/blob/main/buf.lock) · [生成的 API 描述](openapi.yaml)
+从脚手架复现时，在加入 Proto 依赖后执行以下命令。`buf dep update` 生成依赖锁文件 `buf.lock`，`make api` 根据 Proto 更新接口绑定和 OpenAPI。Go 运行时使用 `buf.build/go/protovalidate` 校验这些规则。[生成的依赖锁](buf.lock) · [生成的 API 描述](openapi.yaml)
 
 ```bash
 buf dep update
@@ -291,7 +284,7 @@ func requestValidator() middleware.Middleware {
 
 ## 13. 返回明确的创建评价错误
 
-手写 `api/review/v1/error_reason.proto`，在 `api.review.v1` 包中定义以下枚举。运行 `make api` 会生成 `error_reason.pb.go`。当前业务层把同名字符串传给 Kratos 错误构造函数。[错误原因定义](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/error_reason.proto) · [生成的错误枚举](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/error_reason.pb.go)
+手写 `api/review/v1/error_reason.proto`，在 `api.review.v1` 包中定义以下枚举。运行 `make api` 会生成 `error_reason.pb.go`。当前业务层把同名字符串传给 Kratos 错误构造函数。[错误原因定义](api/review/v1/error_reason.proto) · [生成的错误枚举](api/review/v1/error_reason.pb.go)
 
 ```proto
 enum ErrorReason {
@@ -320,7 +313,7 @@ go test ./...
 
 ## 14. 扩展评价接口和 HTTP 路由
 
-在 `review.proto` 中补全 `GetReview`，删除初版的 `ListReview` 以及两个空列表消息，再新增商家回复、审核、申诉和按用户查询的 RPC。四个新增的 POST 路由都使用 `body: "*"` 绑定整个请求体。两个 GET 路由分别从路径读取 `reviewID` 和 `userID`。[接口定义](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/review.proto)
+在 `review.proto` 中补全 `GetReview`，删除初版的 `ListReview` 以及两个空列表消息，再新增商家回复、审核、申诉和按用户查询的 RPC。四个新增的 POST 路由都使用 `body: "*"` 绑定整个请求体。两个 GET 路由分别从路径读取 `reviewID` 和 `userID`。[接口定义](api/review/v1/review.proto)
 
 | RPC | HTTP 路由 | 请求字段及校验 | Proto 声明的响应 |
 | --- | --- | --- | --- |
@@ -333,7 +326,7 @@ go test ./...
 
 详情和列表共用新增的 `ReviewInfo` 消息，它包含评价、用户和订单 ID、三项评分、评价内容、图片、视频及状态。创建评价请求中的 `videoIndo` 也改为 `videoInfo`，沿用字段编号 `8`。更新 `CreateReview` 的字段映射，取 `req.VideoInfo` 写入存储模型。[创建和详情的转换](internal/service/review.go)
 
-手写完 Proto 后执行 `make api`，让生成器更新 Go 消息、gRPC 绑定、Kratos HTTP 绑定和 OpenAPI。新增约束继续由第 12 节的中间件读取。[Go 消息](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/review.pb.go) · [gRPC 绑定](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/review_grpc.pb.go) · [HTTP 绑定](https://github.com/muouren17/evaluation-apis/blob/main/api/review/v1/review_http.pb.go) · [OpenAPI](openapi.yaml)
+手写完 Proto 后执行 `make api`，让生成器更新 Go 消息、gRPC 绑定、Kratos HTTP 绑定和 OpenAPI。新增约束继续由第 12 节的中间件读取。[Go 消息](api/review/v1/review.pb.go) · [gRPC 绑定](api/review/v1/review_grpc.pb.go) · [HTTP 绑定](api/review/v1/review_http.pb.go) · [OpenAPI](openapi.yaml)
 
 ```bash
 make api
