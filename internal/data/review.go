@@ -66,10 +66,18 @@ func (r *reviewRepo) GetReviewReply(ctx context.Context, replyID int64) (*model.
 	return r.data.Query.ReviewReplyInfo.WithContext(ctx).Where(r.data.Query.ReviewReplyInfo.ReplyID.Eq(replyID)).First()
 }
 
-func (r *reviewRepo) AuditReview(context.Context, *biz.AuditParam) error
+func (r *reviewRepo) AuditReview(context.Context, *biz.AuditParam) error {
+	return nil
+}
 
-func (r *reviewRepo) AppealReview(context.Context, *biz.AppealParam) error
+func (r *reviewRepo) AppealReview(context.Context, *biz.AppealParam) error {
+	return nil
+}
 
-func (r *reviewRepo) AuditAppeal(context.Context, *biz.AuditAppealParam) error
+func (r *reviewRepo) AuditAppeal(context.Context, *biz.AuditAppealParam) error {
+	return nil
+}
 
-func (r *reviewRepo) ListReviewByUserID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error)
+func (r *reviewRepo) ListReviewByUserID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error) {
+	return nil, nil
+}

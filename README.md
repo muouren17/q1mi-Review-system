@@ -1,10 +1,10 @@
 # review-service 开发记录
 
-这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，依次记录数据库代码生成、HTTP 和 gRPC 服务注册、评价写入与校验，以及评价详情、回复、审核和申诉接口。
+这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，记录数据库代码生成、HTTP 和 gRPC 接入、评价写入与校验、评价详情和回复，以及 Consul 服务注册。
 
 ## 1. 生成项目和评价接口骨架
 
-准备 Go 1.25.7 或更高版本、Kratos v3 CLI 和 `make`。在新项目的父目录执行以下命令。
+准备 Go 1.26 或更高版本、Kratos v3 CLI 和 `make`。在新项目的父目录执行以下命令。
 
 ```bash
 kratos new --repo https://github.com/muouren17/Kratos-Gen-Layout.git --branch main review-service
@@ -347,4 +347,59 @@ buf build
 | `AuditAppeal` | 直接返回空响应，`AuditAppealParam` 目前是空结构体。 |
 | `ListReviewByUserID` | 用例调用留在注释中，handler 直接返回空列表响应。 |
 
-当前 `internal/data/review.go` 里的 `AuditReview`、`AppealReview`、`AuditAppeal` 和 `ListReviewByUserID` 只有方法声明。Proto 可以正常生成，但全量运行 `go test ./...` 会报 `missing function body`，这些接口的存储行为待实现。[仓储声明](internal/data/review.go) · [handler 进度](internal/service/review.go)
+最初四个仓储方法只有声明，编译时会报 `missing function body`。随后为 `AuditReview`、`AppealReview` 和 `AuditAppeal` 加入 `return nil`，为 `ListReviewByUserID` 加入 `return nil, nil`，使项目恢复编译。审核、申诉的写入和用户列表查询仍待实现。[仓储方法](internal/data/review.go) · [handler 进度](internal/service/review.go)
+
+## 17. 接入 Consul 服务注册
+
+在项目根目录添加 Kratos 的 Consul 注册插件和 Consul Go 客户端。此阶段的 `go.mod` 将 Go 版本更新为 `1.26`。[依赖版本](go.mod)
+
+```bash
+go get github.com/go-kratos/kratos/contrib/registry/consul/v3@v3.0.0-20261123032133-56cfd65deee9 \
+  github.com/hashicorp/consul/api@v1.34.2
+```
+
+在 `internal/conf/conf.proto` 手写 `Registry`，为 Consul 提供地址和协议配置。[配置定义](internal/conf/conf.proto)
+
+```proto
+message Registry {
+  message Consul {
+    string address = 1;
+    string scheme = 2;
+  }
+  Consul consul = 1;
+}
+```
+
+在 `main.go` 中用 `c.Scan(&rc)` 单独读取 `conf.Registry`，再把 `&rc` 传给 `wireApp`。因此本地 `configs/config.yaml` 的 `consul` 配置与 `server`、`data`、`snowflake` 同级。下面使用本机 Consul Agent 的地址。[启动入口](cmd/review-service/main.go)
+
+```yaml
+consul:
+  address: "127.0.0.1:8500"
+  scheme: http
+```
+
+在 `internal/server/grpc.go` 手写 `NewRegistrar`。从 `consulapi.DefaultConfig()` 取得客户端配置，使用配置文件中的非空 `address` 和 `scheme` 覆盖对应值，再用 `consulapi.NewClient` 创建客户端。成功后返回 `consul.New(client, consul.WithHealthCheck(true))`，注册时为服务端点提交 TCP 健康检查。[注册器实现](internal/server/grpc.go)
+
+把 `NewRegistrar` 加入 `server.ProviderSet`，然后更新手写的 Wire 入口和 `newApp`。[ProviderSet](internal/server/server.go) · [Wire 入口](cmd/review-service/wire.go) · [应用构造](cmd/review-service/main.go)
+
+1. `wireApp` 增加 `*conf.Registry` 参数，`main.go` 调用 `wireApp(bc.Server, &rc, bc.Data, logger)`。
+2. `newApp` 接收 `registry.Registrar`，将 `kratos.Registrar(r)` 加入应用选项，返回 `(*kratos.App, error)`。
+3. `main.go` 将服务名称默认为 `review.service`，版本默认为 `v0.1`。Kratos 在启动时提交 HTTP 和 gRPC 端点，正常停止时注销实例。
+
+执行 `make config` 生成 `internal/conf/conf.pb.go`，再执行 `make generate` 更新 `cmd/review-service/wire_gen.go` 和 Go 依赖。生成的注入代码会先构造注册器，再传给 `newApp`。[生成的配置类型](internal/conf/conf.pb.go) · [生成的注入代码](cmd/review-service/wire_gen.go)
+
+```bash
+make config
+make generate
+go test ./...
+```
+
+MySQL 和 Consul Agent 就绪后，使用本地配置启动服务。另开终端查询示例地址的 Consul Agent，确认返回的服务列表中有 `review.service`。
+
+```bash
+go run ./cmd/review-service -conf ./configs/config.yaml
+```
+
+```bash
+curl -fsS http://127.0.0.1:8500/v1/agent/services
+```
