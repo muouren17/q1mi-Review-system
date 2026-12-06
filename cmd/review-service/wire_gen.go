@@ -23,13 +23,18 @@ import (
 // Injectors from wire.go:
 
 // wireApp initializes the Kratos application.
-func wireApp(confServer *conf.Server, registry *conf.Registry, confData *conf.Data, logger *slog.Logger) (*kratos.App, func(), error) {
+func wireApp(confServer *conf.Server, registry *conf.Registry, confData *conf.Data, elasticsearch *conf.Elasticsearch, logger *slog.Logger) (*kratos.App, func(), error) {
 	db, err := data.NewDB(confData)
 	if err != nil {
 		return nil, nil, err
 	}
-	dataData, cleanup, err := data.NewData(db, logger, confData)
+	typedClient, cleanup, err := data.NewESClient(elasticsearch)
 	if err != nil {
+		return nil, nil, err
+	}
+	dataData, cleanup2, err := data.NewData(db, typedClient, logger, confData)
+	if err != nil {
+		cleanup()
 		return nil, nil, err
 	}
 	reviewRepo := data.NewReviewRepo(dataData)
@@ -40,10 +45,12 @@ func wireApp(confServer *conf.Server, registry *conf.Registry, confData *conf.Da
 	registrar := server.NewRegistrar(registry)
 	app, err := newApp(logger, grpcServer, httpServer, registrar)
 	if err != nil {
+		cleanup2()
 		cleanup()
 		return nil, nil, err
 	}
 	return app, func() {
+		cleanup2()
 		cleanup()
 	}, nil
 }

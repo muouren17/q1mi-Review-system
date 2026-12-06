@@ -2,6 +2,7 @@ package data
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"review-service/internal/biz"
@@ -9,6 +10,8 @@ import (
 	"review-service/internal/data/query"
 	"review-service/pkg/snowflake"
 
+	"github.com/elastic/go-elasticsearch/v9/typedapi/types"
+	"github.com/elastic/go-elasticsearch/v9/typedapi/types/enums/sortorder"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -185,5 +188,52 @@ func (r *reviewRepo) AuditAppeal(ctx context.Context, param *biz.AuditAppealPara
 }
 
 func (r *reviewRepo) ListReviewByUserID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error) {
-	return nil, nil
+	q := r.data.Query.ReviewInfo
+	return q.WithContext(ctx).
+		Where(q.UserID.Eq(userID), q.Status.Neq(40), q.DeleteAt.IsNull()).
+		Order(q.ReviewID.Desc(), q.ID.Desc()).
+		Offset(offset).Limit(limit).Find()
+}
+
+func (r *reviewRepo) ListReviewByStoreID(ctx context.Context, storeID int64, offset, limit int) ([]*model.ReviewInfo, error) {
+	resp, err := r.data.es.Search().Index(r.data.reviewIndex).From(offset).Size(limit).
+		Sort(
+			&types.SortOptions{SortOptions: map[string]types.FieldSort{"review_id": {Order: &sortorder.Desc}}},
+			&types.SortOptions{SortOptions: map[string]types.FieldSort{"id": {Order: &sortorder.Desc}}},
+		).
+		Query(&types.Query{
+			Bool: &types.BoolQuery{
+				Filter: []types.Query{
+					{
+						Term: map[string]types.TermQuery{
+							"store_id": {Value: storeID},
+						},
+					},
+				},
+			},
+		}).Do(ctx)
+	if err != nil {
+		return nil, err
+	}
+	temps := make([]*model.ReviewInfo, 0, len(resp.Hits.Hits))
+	for _, hit := range resp.Hits.Hits {
+		doc := struct {
+			*model.ReviewInfo
+			ID json.Number `json:"id"`
+		}{ReviewInfo: &model.ReviewInfo{}}
+		if err := json.Unmarshal(hit.Source_, &doc); err != nil {
+			r.data.logger.Error("decode Elasticsearch review document", "error", err)
+			continue
+		}
+		if doc.ID != "" {
+			id, err := doc.ID.Int64()
+			if err != nil {
+				r.data.logger.Error("decode Elasticsearch review document ID", "error", err)
+				continue
+			}
+			doc.ReviewInfo.ID = id
+		}
+		temps = append(temps, doc.ReviewInfo)
+	}
+	return temps, nil
 }

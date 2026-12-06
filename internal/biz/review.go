@@ -30,6 +30,7 @@ type ReviewRepo interface {
 	AppealReview(context.Context, *AppealParam) (*model.ReviewAppealInfo, error)
 	AuditAppeal(context.Context, *AuditAppealParam) (int64, int32, error)
 	ListReviewByUserID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error)
+	ListReviewByStoreID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error)
 }
 
 type ReviewUsecase struct {
@@ -94,7 +95,30 @@ func (uc *ReviewUsecase) AuditAppeal(ctx context.Context, param *AuditAppealPara
 	return uc.repo.AuditAppeal(ctx, param)
 }
 
-func (uc *ReviewUsecase) ListReviewByUserID(ctx context.Context, userID int64, offset int, limit int) ([]*model.ReviewInfo, error) {
+func (uc *ReviewUsecase) ListReviewByUserID(ctx context.Context, userID int64, page int, size int) ([]*model.ReviewInfo, error) {
 	uc.logger.DebugContext(ctx, "[biz] ListReviewByUserID")
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 || size > 20 {
+		size = 10
+	}
+	offset := (page - 1) * size
+	limit := size
+
 	return uc.repo.ListReviewByUserID(ctx, userID, offset, limit)
+}
+
+func (uc *ReviewUsecase) ListReviewByStoreID(ctx context.Context, storeID int64, page int, size int) ([]*model.ReviewInfo, error) {
+	uc.logger.DebugContext(ctx, "[biz] ListReviewByStoreID")
+	if page <= 0 {
+		page = 1
+	}
+	if size <= 0 || size > 20 {
+		size = 10
+	}
+	offset := (page - 1) * size
+	limit := size
+
+	return uc.repo.ListReviewByStoreID(ctx, storeID, offset, limit)
 }

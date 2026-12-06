@@ -19,6 +19,6 @@ import (
 )
 
 // wireApp initializes the Kratos application.
-func wireApp(*conf.Server, *conf.Registry, *conf.Data, *slog.Logger) (*kratos.App, func(), error) {
+func wireApp(*conf.Server, *conf.Registry, *conf.Data, *conf.Elasticsearch, *slog.Logger) (*kratos.App, func(), error) {
 	panic(wire.Build(server.ProviderSet, data.ProviderSet, biz.ProviderSet, service.ProviderSet, newApp))
 }

@@ -50,9 +50,21 @@ service Review {
 		  get: "/v1/{userID}/reviews"
 		};
 	};
+	rpc ListReviewByStoreID (ListReviewByStoreIDRequest) returns (ListReviewByStoreIDReply);
+	
 
 	rpc UpdateReview (UpdateReviewRequest) returns (UpdateReviewReply);
 	rpc DeleteReview (DeleteReviewRequest) returns (DeleteReviewReply);
+}
+
+message ListReviewByStoreIDRequest {
+	int64 storeID = 1 [(buf.validate.field).int64 = {gt:0}];
+	int32 page=2 [(buf.validate.field).int32 = {gt:0}];
+	int32 size =3 [(buf.validate.field).int32 = {gt:0}];
+}
+
+message ListReviewByStoreIDReply {
+	repeated ReviewInfo list = 1;
 }
 
 message ReviewInfo{
@@ -78,6 +90,7 @@ message CreateReviewRequest {
 	string picInfo=7;
 	string videoInfo=8;
 	bool anonymous=9;
+	int64 storeID = 10 [(buf.validate.field).int64 = {gt:0}];
 }
 message CreateReviewReply {
 	int64 reviewID=1;
@@ -97,7 +110,9 @@ message GetReviewReply {
 }
 
 message ListReviewByUserIDRequest {
-	int64 userID=1;
+	int64 userID=1 [(buf.validate.field).int64 = {gt:0}];
+	int32 page=2 [(buf.validate.field).int32 = {gt:0}];
+	int32 size =3 [(buf.validate.field).int32 = {gt:0}];
 }
 message ListReviewByUserIDReply {
 	repeated ReviewInfo data=1;

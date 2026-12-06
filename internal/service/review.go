@@ -35,6 +35,7 @@ func (s *ReviewService) CreateReview(ctx context.Context, req *pb.CreateReviewRe
 		VideoInfo:    req.VideoInfo,
 		Anonymous:    anonymous,
 		Status:       0,
+		StoreID:      req.StoreID,
 	})
 	if err != nil {
 		return nil, err
@@ -119,12 +120,54 @@ func (s *ReviewService) AuditAppeal(ctx context.Context, req *pb.AuditAppealRequ
 	return &pb.AuditAppealReply{AppealID: appealID, Status: status}, nil
 }
 func (s *ReviewService) ListReviewByUserID(ctx context.Context, req *pb.ListReviewByUserIDRequest) (*pb.ListReviewByUserIDReply, error) {
-	// reviews, err := s.uc.ListReviewByUserID(ctx, req.UserID, 0, 0)
-	return &pb.ListReviewByUserIDReply{}, nil
+	ret, err := s.uc.ListReviewByUserID(ctx, req.UserID, int(req.Page), int(req.Size))
+	if err != nil {
+		return nil, err
+	}
+	lists := make([]*pb.ReviewInfo, 0, len(ret))
+	for _, r := range ret {
+		list := &pb.ReviewInfo{
+			ReviewID:     r.ReviewID,
+			UserID:       r.UserID,
+			OrderID:      r.OrderID,
+			Score:        r.Score,
+			ServiceScore: r.ServiceScore,
+			ExpressScore: r.ExpressScore,
+			Content:      r.Content,
+			PicInfo:      r.PicInfo,
+			VideoInfo:    r.VideoInfo,
+			Status:       r.Status,
+		}
+		lists = append(lists, list)
+	}
+	return &pb.ListReviewByUserIDReply{Data: lists}, nil
 }
 func (s *ReviewService) UpdateReview(ctx context.Context, req *pb.UpdateReviewRequest) (*pb.UpdateReviewReply, error) {
 	return &pb.UpdateReviewReply{}, nil
 }
 func (s *ReviewService) DeleteReview(ctx context.Context, req *pb.DeleteReviewRequest) (*pb.DeleteReviewReply, error) {
 	return &pb.DeleteReviewReply{}, nil
+}
+func (s *ReviewService) ListReviewByStoreID(ctx context.Context, req *pb.ListReviewByStoreIDRequest) (*pb.ListReviewByStoreIDReply, error) {
+	ret, err := s.uc.ListReviewByStoreID(ctx, req.StoreID, int(req.Page), int(req.Size))
+	if err != nil {
+		return nil, err
+	}
+	lists := make([]*pb.ReviewInfo, 0, len(ret))
+	for _, r := range ret {
+		list := &pb.ReviewInfo{
+			ReviewID:     r.ReviewID,
+			UserID:       r.UserID,
+			OrderID:      r.OrderID,
+			Score:        r.Score,
+			ServiceScore: r.ServiceScore,
+			ExpressScore: r.ExpressScore,
+			Content:      r.Content,
+			PicInfo:      r.PicInfo,
+			VideoInfo:    r.VideoInfo,
+			Status:       r.Status,
+		}
+		lists = append(lists, list)
+	}
+	return &pb.ListReviewByStoreIDReply{List: lists}, nil
 }

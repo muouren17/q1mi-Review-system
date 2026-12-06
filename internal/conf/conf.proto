@@ -9,6 +9,7 @@ message Bootstrap {
   Server server = 1;
   Data data = 2;
   Snowflake snowflake=3;
+  Elasticsearch elasticsearch = 4;
 }
 
 message Snowflake {
@@ -43,6 +44,11 @@ message Data {
   }
   Database database = 1;
   reserved 2;
+  string review_index = 3;
+}
+
+message Elasticsearch {
+    repeated string addresses=1;
 }
 
 message Registry {

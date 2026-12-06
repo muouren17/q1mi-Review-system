@@ -1,6 +1,6 @@
 # review-service 开发记录
 
-这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，记录数据库代码生成、HTTP 和 gRPC 接入、评价写入与校验、评价详情和回复、Consul 注册，以及商家申诉与审核。
+这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，记录数据库代码生成、HTTP 和 gRPC 接入、评价写入与校验、Consul 注册、商家申诉与审核，以及按用户和店铺分页查询评价。
 
 ## 当前接口与构建
 
@@ -355,7 +355,7 @@ buf build
 | `AuditAppeal` | 直接返回空响应，`AuditAppealParam` 是空结构体。 |
 | `ListReviewByUserID` | 用例调用留在注释中，handler 直接返回空列表响应。 |
 
-最初四个仓储方法只有声明，编译时会报 `missing function body`。随后为 `AuditReview`、`AppealReview` 和 `AuditAppeal` 加入 `return nil`，为 `ListReviewByUserID` 加入 `return nil, nil`，使项目恢复编译。第 20、21 节补上申诉和申诉审核的写入，评价审核和用户列表目前仍使用占位返回。[仓储方法](internal/data/review.go) · [handler 进度](internal/service/review.go)
+最初四个仓储方法只有声明，编译时会报 `missing function body`。随后为 `AuditReview`、`AppealReview` 和 `AuditAppeal` 加入 `return nil`，为 `ListReviewByUserID` 加入 `return nil, nil`，使项目恢复编译。第 20、21 节补上申诉写入和申诉审核，第 22 节实现用户列表。`AuditReview` 的仓储方法目前仍是占位实现。[仓储方法](internal/data/review.go) · [handler 进度](internal/service/review.go)
 
 ## 17. 接入 Consul 服务注册
 
@@ -402,7 +402,7 @@ make generate
 go test ./...
 ```
 
-MySQL 和 Consul Agent 就绪后，使用本地配置启动服务。另开终端查询示例地址的 Consul Agent，确认返回的服务列表中有 `review.service`。
+MySQL 和 Consul Agent 就绪后，使用本地配置启动服务。运行当前版本时还需按第 23 节填写 Elasticsearch 地址。另开终端查询示例地址的 Consul Agent，确认返回的服务列表中有 `review.service`。
 
 ```bash
 go run ./cmd/review-service -conf ./configs/config.yaml
@@ -472,5 +472,70 @@ message AuditAppealRequest {
 当前 `opReason` 已传给业务参数，`opRemarks` 已定义为请求的可选字段，审核原因和备注的持久化仍待接入。[请求转换](internal/service/review.go) · [审核写入](internal/data/review.go)
 
 ```bash
+go test ./...
+```
+
+## 22. 补全评价列表接口与用户分页
+
+手写修改本地 `review.proto`。给 `CreateReviewRequest` 增加大于 `0` 的 `storeID`（字段 `10`），并在 `CreateReview` 中把 `req.StoreID` 写进 `model.ReviewInfo.StoreID`，随评价一同入库。创建评价的 HTTP 和 gRPC 调用现在都需要传入该字段。[接口定义](api/review/v1/review.proto) · [创建评价字段映射](internal/service/review.go)
+
+| RPC | 入口 | 请求字段 | 响应字段 |
+| --- | --- | --- | --- |
+| `ListReviewByUserID` | HTTP `GET /v1/{userID}/reviews` 和 gRPC | `userID`、`page`、`size` | `data` |
+| `ListReviewByStoreID` | gRPC | `storeID`、`page`、`size` | `list` |
+
+两种列表的 ID、`page` 和 `size` 均由 Protovalidate 校验为正数。HTTP 用户列表通过查询参数读取分页，例如 `GET /v1/5/reviews?page=1&size=10`。修改 Proto 后运行 `make api`，生成消息类型、gRPC 绑定、HTTP 绑定和 OpenAPI。[生成的 Go 消息](api/review/v1/review.pb.go) · [生成的 gRPC 绑定](api/review/v1/review_grpc.pb.go) · [生成的 HTTP 绑定](api/review/v1/review_http.pb.go) · [生成的 API 描述](openapi.yaml)
+
+在 `ReviewUsecase` 中将 `page`、`size` 换算成 `offset = (page - 1) * size` 和 `limit = size`。用例收到非正页码时用第 `1` 页，收到非正或大于 `20` 的页大小时用 `10` 条。通过 HTTP 或 gRPC 访问时，非正分页参数会先被中间件拒绝。[分页用例](internal/biz/review.go)
+
+补全 `ListReviewByUserID` 的手写仓储方法。用 GORM Gen 按 `user_id` 过滤，排除状态为 `40` 的隐藏评价和 `delete_at` 有值的记录，再按 `review_id`、主键 `id` 依次降序分页。handler 将结果逐条填入 Proto 的 `ReviewInfo`，放到 `ListReviewByUserIDReply.Data`。[用户列表查询](internal/data/review.go) · [响应映射](internal/service/review.go)
+
+```go
+q := r.data.Query.ReviewInfo
+return q.WithContext(ctx).
+    Where(q.UserID.Eq(userID), q.Status.Neq(40), q.DeleteAt.IsNull()).
+    Order(q.ReviewID.Desc(), q.ID.Desc()).
+    Offset(offset).Limit(limit).Find()
+```
+
+## 23. 接入 Elasticsearch 客户端
+
+在项目根目录添加 Elasticsearch Go 客户端。[依赖版本](go.mod)
+
+```bash
+go get github.com/elastic/go-elasticsearch/v9@v9.5.3
+```
+
+在 `internal/conf/conf.proto` 的 `Bootstrap` 中增加 `Elasticsearch elasticsearch = 4;`，在 `Data` 中增加 `string review_index = 3;`，再声明 `Elasticsearch` 消息，将地址列表定义为 `repeated string addresses = 1;`。[手写配置定义](internal/conf/conf.proto)
+
+在本地 `configs/config.yaml` 的 `data` 下加入 `review_index`，并在顶层配置 Elasticsearch 地址。`elasticsearch.addresses` 为空时应用初始化会返回错误。`review_index` 为空时使用 `reviews-v1`。下面用本机地址举例，`data` 中已有的 `database` 配置照第 5 节填写。[配置处理](internal/data/data.go)
+
+```yaml
+data:
+  review_index: reviews-v1
+elasticsearch:
+  addresses:
+    - http://127.0.0.1:9200
+```
+
+在 `internal/data/data.go` 手写 `NewESClient`，用 `elasticsearch.NewTyped` 构造共享客户端，清理函数用带 `3` 秒超时的上下文关闭客户端。把构造函数加入 `data.ProviderSet`，让 `NewData` 接收客户端并保存索引名。在 `wire.go` 给 `wireApp` 增加 `*conf.Elasticsearch`，然后在 `main.go` 中传入 `bc.Elasticsearch`。[数据层构造](internal/data/data.go) · [Wire 入口](cmd/review-service/wire.go) · [启动入口](cmd/review-service/main.go)
+
+先运行 `make config` 生成 `conf.pb.go`，再运行 `make generate` 生成 `wire_gen.go` 并整理 Go 依赖。生成的 Wire 代码将 Elasticsearch 客户端传给 `NewData`，并收集各构造函数返回的清理函数。[生成的配置绑定](internal/conf/conf.pb.go) · [生成的注入代码](cmd/review-service/wire_gen.go)
+
+```bash
+make config
+make generate
+```
+
+## 24. 查询店铺评价索引并验证分页
+
+为 `ReviewRepo` 和 `ReviewUsecase` 增加 `ListReviewByStoreID`。仓储用配置好的索引执行 Elasticsearch 搜索，以 `store_id` 作精确匹配，用 `From(offset)` 和 `Size(limit)` 分页，并按 `review_id`、`id` 依次降序排序。当前索引查询的筛选条件是 `store_id`。验证时准备已有的评价文档，以及支持这些匹配和排序的索引字段。[仓储接口和用例](internal/biz/review.go) · [Elasticsearch 查询](internal/data/review.go)
+
+遍历搜索命中的 `_source`，解码到 `model.ReviewInfo`。其中主键 `id` 先用 `json.Number` 接收，再转换为 `int64`，兼容数字和数字字符串。单条文档或主键解码失败时记录错误并跳过该条。`ListReviewByStoreID` 的 handler 将结果转成 Proto 的 `ReviewInfo` 并放进 `ListReviewByStoreIDReply.List`。[文档解码](internal/data/review.go) · [店铺列表响应](internal/service/review.go)
+
+手写 `internal/data/review_list_test.go`。一条测试用内存 SQLite 验证用户过滤、排序和分页，另一条用模拟 Elasticsearch HTTP 服务验证索引路径、字符串主键解码和大整数 `review_id` 的精度。[列表测试](internal/data/review_list_test.go)
+
+```bash
+go test ./internal/data -run 'TestListReviewBy(User|Store)ID' -count=1
 go test ./...
 ```

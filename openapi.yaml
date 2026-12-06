@@ -125,6 +125,16 @@ paths:
                   required: true
                   schema:
                     type: string
+                - name: page
+                  in: query
+                  schema:
+                    type: integer
+                    format: int32
+                - name: size
+                  in: query
+                  schema:
+                    type: integer
+                    format: int32
             responses:
                 "200":
                     description: OK
@@ -230,6 +240,8 @@ components:
                     type: string
                 anonymous:
                     type: boolean
+                storeID:
+                    type: string
         api.review.v1.GetReviewReply:
             type: object
             properties:
