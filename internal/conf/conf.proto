@@ -42,9 +42,16 @@ message Data {
     bool debug = 3;
     reserved 4;
   }
+  message Redis {
+    string network=1;
+    string addr=2;
+    google.protobuf.Duration read_timeout=3;
+    google.protobuf.Duration write_timeout=4;
+  }
   Database database = 1;
   reserved 2;
   string review_index = 3;
+  Redis redis=4;
 }
 
 message Elasticsearch {

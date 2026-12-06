@@ -1,6 +1,6 @@
 # review-service 开发记录
 
-这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，记录数据库代码生成、HTTP 和 gRPC 接入、评价写入与校验、Consul 注册、商家申诉与审核，以及按用户和店铺分页查询评价。
+这份记录根据当前源码与 Kratos v3 GORM Gen 模板的差异整理。从创建评价接口开始，记录数据库代码生成、HTTP 和 gRPC 接入、评价写入与校验、Consul 注册、商家申诉与审核，以及评价分页、缓存和可见性核验。
 
 ## 当前接口与构建
 
@@ -533,9 +533,64 @@ make generate
 
 遍历搜索命中的 `_source`，解码到 `model.ReviewInfo`。其中主键 `id` 先用 `json.Number` 接收，再转换为 `int64`，兼容数字和数字字符串。单条文档或主键解码失败时记录错误并跳过该条。`ListReviewByStoreID` 的 handler 将结果转成 Proto 的 `ReviewInfo` 并放进 `ListReviewByStoreIDReply.List`。[文档解码](internal/data/review.go) · [店铺列表响应](internal/service/review.go)
 
-手写 `internal/data/review_list_test.go`。一条测试用内存 SQLite 验证用户过滤、排序和分页，另一条用模拟 Elasticsearch HTTP 服务验证索引路径、字符串主键解码和大整数 `review_id` 的精度。[列表测试](internal/data/review_list_test.go)
+这一阶段手写 `internal/data/review_list_test.go`，用内存 SQLite 验证用户过滤、排序和分页，用模拟 Elasticsearch HTTP 服务验证索引路径、字符串主键解码和大整数 `review_id` 的精度。第 27 节记录后续增加的测试场景。[列表测试](internal/data/review_list_test.go)
 
 ```bash
 go test ./internal/data -run 'TestListReviewBy(User|Store)ID' -count=1
+go test ./...
+```
+
+## 25. 接入店铺评价的可选 Redis 客户端
+
+在项目根目录添加 Redis 客户端和 `singleflight` 所在的 Go 模块。[依赖版本](go.mod)
+
+```bash
+go get github.com/go-redis/redis@v6.15.9+incompatible golang.org/x/sync@v0.21.0
+```
+
+在 `internal/conf/conf.proto` 的 `Data` 中手写 `Redis` 消息，定义 `network`、`addr`、`read_timeout` 和 `write_timeout`，其中读写超时使用 `google.protobuf.Duration`。在 `Data` 中加入 `Redis redis = 4;`。把 Redis 配置与已有的 `database`、`review_index` 放在同一个 `data` 下。[配置定义](internal/conf/conf.proto)
+
+```yaml
+data:
+  redis:
+    network: tcp
+    addr: 127.0.0.1:6379
+    read_timeout: 1s
+    write_timeout: 1s
+```
+
+在 `internal/data/data.go` 手写 `NewRedis`，读取配置后创建客户端并执行 `PING`。地址为空时直接使用无缓存模式。`PING` 失败时关闭客户端、记录警告，应用继续启动。把 `NewRedis` 加入 `data.ProviderSet`，让 `NewData` 接收 `*redis.Client` 并保存在共享的 `Data` 中。应用退出时由 `NewData` 的清理函数关闭 Redis 客户端。[Redis 构造与清理](internal/data/data.go)
+
+运行 `make config` 生成 `internal/conf/conf.pb.go`，再运行 `make generate` 更新 `cmd/review-service/wire_gen.go` 和 Go 依赖。生成的 Wire 代码调用 `NewRedis(confData)`，再把返回的客户端传给 `NewData`。[生成的配置绑定](internal/conf/conf.pb.go) · [生成的 Wire 注入](cmd/review-service/wire_gen.go)
+
+```bash
+make config
+make generate
+```
+
+## 26. 缓存店铺评价的搜索结果并合并并发查询
+
+在 `ListReviewByStoreID` 中用索引名、店铺 ID、`offset` 和 `limit` 生成缓存键。`getDataFromES` 从键解析参数，验证键的格式、索引前缀、正数店铺 ID、非负偏移量和正数条数，再执行第 24 节的 Elasticsearch 查询。缓存值是 `resp.Hits` 序列化后的 JSON。[缓存键和索引查询](internal/data/review.go)
+
+```text
+review-service:v2:<index>:store:<storeID>:offset:<offset>:limit:<limit>
+```
+
+在 `getDataBySingleflight` 中调用 `singleflight.Group.Do(key, ...)`。同一进程内，同一个键正在读取时，并发请求共享这次 Redis 或 Elasticsearch 的查询结果。[并发请求合并](internal/data/review.go)
+
+1. Redis 命中时直接读取缓存的 `Hits`。
+2. Redis 返回 `redis.Nil` 时查询 Elasticsearch，并以 `10` 秒有效期回填 Redis。
+3. Redis 未启用或读取出错时直接查询 Elasticsearch。读取和回填出错会记录警告，Elasticsearch 查询错误则返回给调用方。
+
+## 27. 用 MySQL 核验店铺评价的可见性
+
+解码缓存或 Elasticsearch 返回的 `Hits` 后，从命中文档中提取评价 ID。在手写的 `filterVisibleStoreReviews` 中，用 GORM Gen 批量查询 MySQL，筛出评价 ID 命中、`store_id` 匹配、`status` 不等于 `40` 且 `delete_at` 为空的记录。按搜索结果原有顺序保留这些 ID 对应的文档。即使缓存还包含已隐藏的评价，这一步也会按 MySQL 的最新状态将它过滤掉。[可见性核验](internal/data/review.go)
+
+核验发生在 Elasticsearch 分页之后，所以返回条数可能少于 `limit`。验证店铺列表时，让索引中的 `review_id` 与 MySQL 中同店铺的可见评价对应。MySQL 查询失败时将错误返回给调用方。[店铺列表仓储](internal/data/review.go)
+
+更新手写的 `review_list_test.go`。店铺列表测试使用内存 SQLite 和模拟 Elasticsearch，覆盖分页参数、缓存关闭、Redis 读取失败，以及隐藏、删除、缺失和店铺不符的评价被过滤。直接调用 `getDataFromES` 的测试覆盖非法缓存键。[仓储测试](internal/data/review_list_test.go)
+
+```bash
+go test ./internal/data -run 'TestListReviewBy(User|Store)ID|TestGetDataFromESRejectsInvalidReviewCacheKey' -count=1
 go test ./...
 ```

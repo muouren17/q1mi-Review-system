@@ -4,14 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"review-service/internal/biz"
 	"review-service/internal/data/model"
 	"review-service/internal/data/query"
 	"review-service/pkg/snowflake"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/elastic/go-elasticsearch/v9/typedapi/types"
 	"github.com/elastic/go-elasticsearch/v9/typedapi/types/enums/sortorder"
+	"github.com/go-redis/redis"
+	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -195,7 +201,132 @@ func (r *reviewRepo) ListReviewByUserID(ctx context.Context, userID int64, offse
 		Offset(offset).Limit(limit).Find()
 }
 
+const storeReviewCachePrefix = "review-service:v2:"
+
+var g singleflight.Group
+
 func (r *reviewRepo) ListReviewByStoreID(ctx context.Context, storeID int64, offset, limit int) ([]*model.ReviewInfo, error) {
+	key := fmt.Sprintf(
+		storeReviewCachePrefix+"%s:store:%d:offset:%d:limit:%d",
+		r.data.reviewIndex, storeID, offset, limit,
+	)
+	b, err := r.getDataBySingleflight(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	hm := new(types.HitsMetadata)
+	if err := json.Unmarshal(b, hm); err != nil {
+		return nil, err
+	}
+
+	reviews := make([]*model.ReviewInfo, 0, len(hm.Hits))
+	for _, hit := range hm.Hits {
+		doc := struct {
+			*model.ReviewInfo
+			ID json.Number `json:"id"`
+		}{ReviewInfo: &model.ReviewInfo{}}
+		if err := json.Unmarshal(hit.Source_, &doc); err != nil {
+			r.data.logger.Error("decode Elasticsearch review document", "error", err)
+			continue
+		}
+		if doc.ID != "" {
+			id, err := doc.ID.Int64()
+			if err != nil {
+				r.data.logger.Error("decode Elasticsearch review document ID", "error", err)
+				continue
+			}
+			doc.ReviewInfo.ID = id
+		}
+		reviews = append(reviews, doc.ReviewInfo)
+	}
+	return r.filterVisibleStoreReviews(ctx, storeID, reviews)
+}
+
+func (r *reviewRepo) filterVisibleStoreReviews(ctx context.Context, storeID int64, reviews []*model.ReviewInfo) ([]*model.ReviewInfo, error) {
+	if len(reviews) == 0 {
+		return reviews, nil
+	}
+
+	reviewIDs := make([]int64, 0, len(reviews))
+	for _, review := range reviews {
+		reviewIDs = append(reviewIDs, review.ReviewID)
+	}
+
+	// MySQL may already have hidden a review that Redis or Elasticsearch still returns.
+	q := r.data.Query.ReviewInfo
+	visible, err := q.WithContext(ctx).
+		Select(q.ReviewID).
+		Where(q.ReviewID.In(reviewIDs...), q.StoreID.Eq(storeID), q.Status.Neq(40), q.DeleteAt.IsNull()).
+		Find()
+	if err != nil {
+		return nil, fmt.Errorf("verify store review visibility: %w", err)
+	}
+
+	visibleIDs := make(map[int64]struct{}, len(visible))
+	for _, review := range visible {
+		visibleIDs[review.ReviewID] = struct{}{}
+	}
+	result := reviews[:0]
+	for _, review := range reviews {
+		if _, ok := visibleIDs[review.ReviewID]; ok {
+			result = append(result, review)
+		}
+	}
+	return result, nil
+}
+
+func (r *reviewRepo) getDataBySingleflight(ctx context.Context, key string) ([]byte, error) {
+	value, err, _ := g.Do(key, func() (any, error) {
+		rdb := r.data.rdb
+		writeCache := false
+		if rdb != nil {
+			cached, err := rdb.Get(key).Bytes()
+			if err == nil {
+				return cached, nil
+			}
+			writeCache = errors.Is(err, redis.Nil)
+			if !writeCache {
+				r.data.logger.Warn("read store review cache", "error", err)
+			}
+		}
+
+		result, err := r.getDataFromES(ctx, key)
+		if err != nil {
+			return nil, err
+		}
+		if writeCache {
+			if err := rdb.Set(key, result, 10*time.Second).Err(); err != nil {
+				r.data.logger.Warn("write store review cache", "error", err)
+			}
+		}
+		return result, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return value.([]byte), nil
+}
+
+func (r *reviewRepo) getDataFromES(ctx context.Context, key string) ([]byte, error) {
+	prefix := storeReviewCachePrefix + r.data.reviewIndex + ":store:"
+	suffix, ok := strings.CutPrefix(key, prefix)
+	parts := strings.Split(suffix, ":")
+	if !ok || len(parts) != 5 || parts[1] != "offset" || parts[3] != "limit" {
+		return nil, fmt.Errorf("invalid store review cache key %q", key)
+	}
+	storeID, err := strconv.ParseInt(parts[0], 10, 64)
+	if err != nil || storeID <= 0 {
+		return nil, fmt.Errorf("invalid store ID in review cache key %q", key)
+	}
+	offset, err := strconv.Atoi(parts[2])
+	if err != nil || offset < 0 {
+		return nil, fmt.Errorf("invalid offset in review cache key %q", key)
+	}
+	limit, err := strconv.Atoi(parts[4])
+	if err != nil || limit <= 0 {
+		return nil, fmt.Errorf("invalid limit in review cache key %q", key)
+	}
+
 	resp, err := r.data.es.Search().Index(r.data.reviewIndex).From(offset).Size(limit).
 		Sort(
 			&types.SortOptions{SortOptions: map[string]types.FieldSort{"review_id": {Order: &sortorder.Desc}}},
@@ -215,25 +346,5 @@ func (r *reviewRepo) ListReviewByStoreID(ctx context.Context, storeID int64, off
 	if err != nil {
 		return nil, err
 	}
-	temps := make([]*model.ReviewInfo, 0, len(resp.Hits.Hits))
-	for _, hit := range resp.Hits.Hits {
-		doc := struct {
-			*model.ReviewInfo
-			ID json.Number `json:"id"`
-		}{ReviewInfo: &model.ReviewInfo{}}
-		if err := json.Unmarshal(hit.Source_, &doc); err != nil {
-			r.data.logger.Error("decode Elasticsearch review document", "error", err)
-			continue
-		}
-		if doc.ID != "" {
-			id, err := doc.ID.Int64()
-			if err != nil {
-				r.data.logger.Error("decode Elasticsearch review document ID", "error", err)
-				continue
-			}
-			doc.ReviewInfo.ID = id
-		}
-		temps = append(temps, doc.ReviewInfo)
-	}
-	return temps, nil
+	return json.Marshal(resp.Hits)
 }

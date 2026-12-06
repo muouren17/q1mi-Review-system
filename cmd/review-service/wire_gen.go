@@ -32,7 +32,12 @@ func wireApp(confServer *conf.Server, registry *conf.Registry, confData *conf.Da
 	if err != nil {
 		return nil, nil, err
 	}
-	dataData, cleanup2, err := data.NewData(db, typedClient, logger, confData)
+	client, err := data.NewRedis(confData)
+	if err != nil {
+		cleanup()
+		return nil, nil, err
+	}
+	dataData, cleanup2, err := data.NewData(db, typedClient, client, logger, confData)
 	if err != nil {
 		cleanup()
 		return nil, nil, err

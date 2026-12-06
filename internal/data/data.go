@@ -12,6 +12,7 @@ import (
 	"review-service/internal/data/query"
 
 	"github.com/elastic/go-elasticsearch/v9"
+	"github.com/go-redis/redis"
 	"github.com/google/wire"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/sqlite"
@@ -19,7 +20,7 @@ import (
 )
 
 // ProviderSet supplies the database to Wire.
-var ProviderSet = wire.NewSet(NewDB, NewData, NewReviewRepo, NewESClient)
+var ProviderSet = wire.NewSet(NewDB, NewData, NewReviewRepo, NewESClient, NewRedis)
 
 // Data holds the GORM connection shared by repositories.
 type Data struct {
@@ -28,6 +29,27 @@ type Data struct {
 	logger      *slog.Logger
 	es          *elasticsearch.TypedClient
 	reviewIndex string
+	rdb         *redis.Client
+}
+
+func NewRedis(c *conf.Data) (*redis.Client, error) {
+	cfg := c.GetRedis()
+	addr := strings.TrimSpace(cfg.GetAddr())
+	if addr == "" {
+		return nil, nil
+	}
+	rdb := redis.NewClient(&redis.Options{
+		Network:      cfg.GetNetwork(),
+		Addr:         addr,
+		ReadTimeout:  cfg.GetReadTimeout().AsDuration(),
+		WriteTimeout: cfg.GetWriteTimeout().AsDuration(),
+	})
+	if err := rdb.Ping().Err(); err != nil {
+		_ = rdb.Close()
+		slog.Warn("store review cache disabled", "error", err)
+		return nil, nil
+	}
+	return rdb, nil
 }
 
 func NewDB(c *conf.Data) (*gorm.DB, error) {
@@ -51,7 +73,7 @@ func NewDB(c *conf.Data) (*gorm.DB, error) {
 }
 
 // NewData opens the database connection and returns its cleanup function.
-func NewData(db *gorm.DB, esClient *elasticsearch.TypedClient, logger *slog.Logger, c *conf.Data) (*Data, func(), error) {
+func NewData(db *gorm.DB, esClient *elasticsearch.TypedClient, rdb *redis.Client, logger *slog.Logger, c *conf.Data) (*Data, func(), error) {
 	cfg := c.GetDatabase()
 	if cfg == nil || strings.TrimSpace(cfg.GetSource()) == "" {
 		return nil, nil, errors.New("database source is required")
@@ -63,13 +85,18 @@ func NewData(db *gorm.DB, esClient *elasticsearch.TypedClient, logger *slog.Logg
 	query.SetDefault(db)
 
 	cleanup := func() {
+		if rdb != nil {
+			if err := rdb.Close(); err != nil {
+				logger.Warn("close Redis client", "error", err)
+			}
+		}
 		logger.Info("running data cleanup")
 	}
 	index := strings.TrimSpace(c.GetReviewIndex())
 	if index == "" {
 		index = "reviews-v1"
 	}
-	return &Data{Query: query.Q, es: esClient, logger: logger, reviewIndex: index}, cleanup, nil
+	return &Data{Query: query.Q, es: esClient, logger: logger, reviewIndex: index, rdb: rdb}, cleanup, nil
 }
 
 func NewESClient(cfg *conf.Elasticsearch) (*elasticsearch.TypedClient, func(), error) {
