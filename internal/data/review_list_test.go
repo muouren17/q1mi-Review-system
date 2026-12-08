@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	kratoserrors "github.com/go-kratos/kratos/v3/errors"
 	"github.com/go-redis/redis"
 	"gorm.io/driver/sqlite"
 	"gorm.io/gorm"
@@ -37,6 +38,47 @@ func newReviewListTestDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func TestGetReviewVisibility(t *testing.T) {
+	db := newReviewListTestDB(t)
+	deletedAt := time.Now()
+	fixtures := []model.ReviewInfo{
+		{ReviewID: 11, Status: 10, Content: "pending review"},
+		{ReviewID: 12, Status: 20, Content: "approved review"},
+		{ReviewID: 13, Status: 30, Content: "rejected review"},
+		{ReviewID: 14, Status: 40, Content: "hidden review"},
+		{ReviewID: 15, Status: 20, DeleteAt: &deletedAt, Content: "deleted review"},
+	}
+	if err := db.Create(&fixtures).Error; err != nil {
+		t.Fatal(err)
+	}
+	repo := &reviewRepo{data: &Data{Query: query.Use(db)}}
+	for _, test := range []struct {
+		name     string
+		reviewID int64
+		content  string
+	}{
+		{name: "pending", reviewID: 11, content: "pending review"},
+		{name: "approved", reviewID: 12, content: "approved review"},
+		{name: "rejected", reviewID: 13, content: "rejected review"},
+		{name: "hidden", reviewID: 14},
+		{name: "soft deleted", reviewID: 15},
+		{name: "missing", reviewID: 16},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			row, err := repo.GetReview(t.Context(), test.reviewID)
+			if test.content == "" {
+				if row != nil || kratoserrors.Code(err) != 404 || kratoserrors.Reason(err) != "REVIEW_NOT_FOUND" {
+					t.Fatalf("expected a not-found error and no review, got row=%+v error=%v", row, err)
+				}
+				return
+			}
+			if err != nil || row == nil || row.ReviewID != test.reviewID || row.Content != test.content {
+				t.Fatalf("expected the visible review %d, got row=%+v error=%v", test.reviewID, row, err)
+			}
+		})
+	}
 }
 
 func TestListReviewByUserIDFiltersAndPaginates(t *testing.T) {

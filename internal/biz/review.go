@@ -3,11 +3,35 @@ package biz
 import (
 	"context"
 	"log/slog"
+	v1 "review-service/api/review/v1"
 	"review-service/internal/data/model"
 	"review-service/pkg/snowflake"
 	"time"
 
 	"github.com/go-kratos/kratos/v3/errors"
+)
+
+const (
+	ReviewStatusPending  int32 = 10
+	ReviewStatusApproved int32 = 20
+	ReviewStatusRejected int32 = 30
+
+	AppealStatusPending  int32 = 10
+	AppealStatusApproved int32 = 20
+	AppealStatusRejected int32 = 30
+)
+
+var (
+	ErrReviewAlreadyExists      = errors.BadRequest(v1.ErrorReason_REVIEW_ALREADY_EXISTS.String(), "该订单已评价")
+	ErrReviewNotFound           = errors.NotFound(v1.ErrorReason_REVIEW_NOT_FOUND.String(), "评价不存在")
+	ErrReviewAlreadyReplied     = errors.Conflict(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "该评价已回复")
+	ErrReviewReplyForbidden     = errors.Forbidden(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "只能回复本店铺的评价")
+	ErrReviewAppealForbidden    = errors.Forbidden(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "只能申诉本店铺的评价")
+	ErrReviewAppealClosed       = errors.Conflict(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "该评价的申诉已处理或关闭")
+	ErrReviewAppealNotFound     = errors.NotFound(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "申诉不存在或与评价不匹配")
+	ErrInvalidAppealAuditStatus = errors.BadRequest(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "申诉审核结果必须为通过或驳回")
+	ErrInvalidReviewAuditStatus = errors.BadRequest(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "审核结果必须为通过或驳回")
+	ErrReviewNotPending         = errors.Conflict(v1.ErrorReason_ERROR_REASON_UNSPECIFIED.String(), "只有待审核的评价可以审核")
 )
 
 type Review struct {
@@ -51,7 +75,7 @@ func (uc *ReviewUsecase) CreateReview(ctx context.Context, review *model.ReviewI
 		return nil, errors.InternalServer("REVIEW_STORAGE_FAILED", "数据库存储失败")
 	}
 	if len(reviews) > 0 {
-		return nil, errors.BadRequest("REVIEW_ALREADY_EXISTS", "该订单已评价")
+		return nil, ErrReviewAlreadyExists
 	}
 	// 生成reviewID
 	review.ReviewID = snowflake.GenID()
@@ -82,6 +106,9 @@ func (uc *ReviewUsecase) CreateReply(ctx context.Context, param *ReplyParam) (*m
 
 func (uc *ReviewUsecase) AuditReview(ctx context.Context, param *AuditParam) error {
 	uc.logger.DebugContext(ctx, "[biz] AuditReview")
+	if param.Status != ReviewStatusApproved && param.Status != ReviewStatusRejected {
+		return ErrInvalidReviewAuditStatus
+	}
 	return uc.repo.AuditReview(ctx, param)
 }
 
@@ -92,6 +119,9 @@ func (uc *ReviewUsecase) AppealReview(ctx context.Context, param *AppealParam) (
 
 func (uc *ReviewUsecase) AuditAppeal(ctx context.Context, param *AuditAppealParam) (int64, int32, error) {
 	uc.logger.DebugContext(ctx, "[biz] AuditAppeal")
+	if param.Status != AppealStatusApproved && param.Status != AppealStatusRejected {
+		return 0, 0, ErrInvalidAppealAuditStatus
+	}
 	return uc.repo.AuditAppeal(ctx, param)
 }
 

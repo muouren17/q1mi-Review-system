@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"review-service/internal/biz"
 	"review-service/internal/data/model"
 	"review-service/internal/data/query"
@@ -17,9 +16,15 @@ import (
 	"github.com/elastic/go-elasticsearch/v9/typedapi/types"
 	"github.com/elastic/go-elasticsearch/v9/typedapi/types/enums/sortorder"
 	"github.com/go-redis/redis"
+	"github.com/go-sql-driver/mysql"
 	"golang.org/x/sync/singleflight"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+)
+
+const (
+	hiddenReviewStatus = 40
+	mysqlDuplicateKey  = 1062
 )
 
 type reviewRepo struct {
@@ -31,8 +36,22 @@ func NewReviewRepo(data *Data) biz.ReviewRepo {
 }
 
 func (r *reviewRepo) SaveReview(ctx context.Context, review *model.ReviewInfo) (*model.ReviewInfo, error) {
-	err := r.data.Query.ReviewInfo.WithContext(ctx).Save(review)
-	return review, err
+	q := r.data.Query.ReviewInfo
+	err := q.WithContext(ctx).Create(review)
+	if err == nil {
+		return review, nil
+	}
+
+	var mysqlErr *mysql.MySQLError
+	if !errors.As(err, &mysqlErr) || mysqlErr.Number != mysqlDuplicateKey {
+		return nil, err
+	}
+	// A duplicate review ID also produces 1062, so check that the order is taken.
+	count, lookupErr := q.WithContext(ctx).Where(q.OrderID.Eq(review.OrderID)).Count()
+	if lookupErr == nil && count > 0 {
+		return nil, biz.ErrReviewAlreadyExists
+	}
+	return nil, err
 }
 
 func (r *reviewRepo) GetReviewByOrderID(ctx context.Context, orderID int64) ([]*model.ReviewInfo, error) {
@@ -40,64 +59,103 @@ func (r *reviewRepo) GetReviewByOrderID(ctx context.Context, orderID int64) ([]*
 }
 
 func (r *reviewRepo) SaveReply(ctx context.Context, reply *model.ReviewReplyInfo) (*model.ReviewReplyInfo, error) {
-	// 数据校验
-	// 已回复的不许再回复
-	review, err := r.data.Query.ReviewInfo.WithContext(ctx).Where(r.data.Query.ReviewInfo.ReviewID.Eq(reply.ReviewID)).First()
+	err := r.data.Query.Transaction(func(tx *query.Query) error {
+		q := tx.ReviewInfo
+		result, err := q.WithContext(ctx).
+			Where(q.ReviewID.Eq(reply.ReviewID), q.StoreID.Eq(reply.StoreID), q.HasReply.Eq(0), q.DeleteAt.IsNull()).
+			Update(q.HasReply, 1)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected > 0 {
+			return tx.ReviewReplyInfo.WithContext(ctx).Create(reply)
+		}
+
+		review, err := q.WithContext(ctx).Select(q.StoreID).
+			Where(q.ReviewID.Eq(reply.ReviewID), q.DeleteAt.IsNull()).First()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return biz.ErrReviewNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if review.StoreID != reply.StoreID {
+			return biz.ErrReviewReplyForbidden
+		}
+		return biz.ErrReviewAlreadyReplied
+	})
 	if err != nil {
 		return nil, err
 	}
-	if review.HasReply == 1 {
-		return nil, errors.New("该评价已回复")
-	}
-	// 水平越权校验
-	if review.StoreID != reply.StoreID {
-		return nil, errors.New("水平越权")
-	}
-	// 更新数据库中数据
-	err = r.data.Query.Transaction(func(tx *query.Query) error {
-		if err := tx.ReviewReplyInfo.WithContext(ctx).Save(reply); err != nil {
-			r.data.logger.Log(ctx, slog.LevelError, "SaveReply create reply failed")
-			return err
-		}
-		if _, err := tx.ReviewInfo.WithContext(ctx).Where(r.data.Query.ReviewInfo.ReviewID.
-			Eq(reply.ReviewID)).Update(r.data.Query.ReviewInfo.HasReply, 1); err != nil {
-			r.data.logger.Log(ctx, slog.LevelError, "SaveReply update review failed")
-			return err
-		}
-		return nil
-	})
-
-	// 返回
-	return reply, err
+	return reply, nil
 }
 
 func (r *reviewRepo) GetReview(ctx context.Context, reviewID int64) (*model.ReviewInfo, error) {
-	return r.data.Query.ReviewInfo.WithContext(ctx).Where(r.data.Query.ReviewInfo.ReviewID.Eq(reviewID)).First()
+	q := r.data.Query.ReviewInfo
+	review, err := q.WithContext(ctx).
+		Where(q.ReviewID.Eq(reviewID), q.Status.Neq(hiddenReviewStatus), q.DeleteAt.IsNull()).
+		First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, biz.ErrReviewNotFound
+	}
+	return review, err
 }
 
 func (r *reviewRepo) GetReviewReply(ctx context.Context, replyID int64) (*model.ReviewReplyInfo, error) {
 	return r.data.Query.ReviewReplyInfo.WithContext(ctx).Where(r.data.Query.ReviewReplyInfo.ReplyID.Eq(replyID)).First()
 }
 
-func (r *reviewRepo) AuditReview(context.Context, *biz.AuditParam) error {
-	return nil
+func (r *reviewRepo) AuditReview(ctx context.Context, param *biz.AuditParam) error {
+	q := r.data.Query.ReviewInfo
+	result, err := q.WithContext(ctx).
+		Where(q.ReviewID.Eq(param.ReviewID), q.Status.Eq(biz.ReviewStatusPending), q.DeleteAt.IsNull()).
+		UpdateSimple(
+			q.Status.Value(param.Status),
+			q.OpUser.Value(param.OpUser),
+			q.OpReason.Value(param.OpReason),
+			q.OpRemarks.Value(param.OpRemarks),
+		)
+	if err != nil || result.RowsAffected > 0 {
+		return err
+	}
+
+	_, err = q.WithContext(ctx).Select(q.ID).
+		Where(q.ReviewID.Eq(param.ReviewID), q.DeleteAt.IsNull()).First()
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return biz.ErrReviewNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return biz.ErrReviewNotPending
 }
 
 func (r *reviewRepo) AppealReview(ctx context.Context, param *biz.AppealParam) (*model.ReviewAppealInfo, error) {
-	const pendingStatus = 10
-
-	appeal := &model.ReviewAppealInfo{
-		AppealID:  snowflake.GenID(),
-		Status:    pendingStatus,
-		ReviewID:  param.ReviewID,
-		StoreID:   param.StoreID,
-		Reason:    param.Reason,
-		Content:   param.Content,
-		PicInfo:   param.PicInfo,
-		VideoInfo: param.VideoInfo,
-	}
 	var saved *model.ReviewAppealInfo
 	err := r.data.Query.Transaction(func(tx *query.Query) error {
+		reviews := tx.ReviewInfo
+		review, err := reviews.WithContext(ctx).Select(reviews.StoreID).
+			Where(reviews.ReviewID.Eq(param.ReviewID), reviews.DeleteAt.IsNull()).First()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return biz.ErrReviewNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if review.StoreID != param.StoreID {
+			return biz.ErrReviewAppealForbidden
+		}
+
+		appeal := &model.ReviewAppealInfo{
+			AppealID:  snowflake.GenID(),
+			Status:    biz.AppealStatusPending,
+			ReviewID:  param.ReviewID,
+			StoreID:   param.StoreID,
+			Reason:    param.Reason,
+			Content:   param.Content,
+			PicInfo:   param.PicInfo,
+			VideoInfo: param.VideoInfo,
+		}
 		q := tx.ReviewAppealInfo
 		if err := q.WithContext(ctx).Clauses(clause.OnConflict{DoNothing: true}).Create(appeal); err != nil {
 			return err
@@ -106,7 +164,8 @@ func (r *reviewRepo) AppealReview(ctx context.Context, param *biz.AppealParam) (
 		if _, err := q.WithContext(ctx).Where(
 			q.ReviewID.Eq(param.ReviewID),
 			q.StoreID.Eq(param.StoreID),
-			q.Status.Eq(pendingStatus),
+			q.Status.Eq(biz.AppealStatusPending),
+			q.DeleteAt.IsNull(),
 		).UpdateSimple(
 			q.Reason.Value(appeal.Reason),
 			q.Content.Value(appeal.Content),
@@ -116,15 +175,16 @@ func (r *reviewRepo) AppealReview(ctx context.Context, param *biz.AppealParam) (
 			return err
 		}
 
-		row, err := q.WithContext(ctx).Where(
+		// A concurrent request may have created the appeal after our first read.
+		row, err := q.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).Where(
 			q.ReviewID.Eq(param.ReviewID),
 			q.StoreID.Eq(param.StoreID),
 		).First()
 		if err != nil {
 			return err
 		}
-		if row.Status != pendingStatus {
-			return errors.New("该评价已有审核过的申诉记录")
+		if row.Status != biz.AppealStatusPending || row.DeleteAt != nil {
+			return biz.ErrReviewAppealClosed
 		}
 
 		saved = row
@@ -137,66 +197,63 @@ func (r *reviewRepo) AppealReview(ctx context.Context, param *biz.AppealParam) (
 }
 
 func (r *reviewRepo) AuditAppeal(ctx context.Context, param *biz.AuditAppealParam) (int64, int32, error) {
-	const pendingStatus = 10
 	err := r.data.Query.Transaction(func(tx *query.Query) error {
 		q := tx.ReviewAppealInfo
-		ret, err := q.WithContext(ctx).
-			Where(q.AppealID.Eq(param.AppealID)).First()
+		appeal, err := q.WithContext(ctx).Select(q.ID, q.StoreID).
+			Where(q.AppealID.Eq(param.AppealID), q.ReviewID.Eq(param.ReviewID), q.DeleteAt.IsNull()).
+			First()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return biz.ErrReviewAppealNotFound
+		}
 		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return errors.New("未查到该申诉记录")
-			}
 			return err
 		}
-		if ret.Status > 10 {
-			return errors.New("该申诉已被审批，不可重复申诉")
-		}
-		result, err := q.WithContext(ctx).Where(
-			q.AppealID.Eq(param.AppealID),
-			q.ReviewID.Eq(param.ReviewID),
-			q.Status.Eq(pendingStatus),
-		).UpdateSimple(
-			q.Status.Value(param.Status),
-			q.OpUser.Value(param.OpUser),
-		)
+		result, err := q.WithContext(ctx).
+			Where(q.ID.Eq(appeal.ID), q.Status.Eq(biz.AppealStatusPending), q.DeleteAt.IsNull()).
+			UpdateSimple(q.Status.Value(param.Status), q.OpUser.Value(param.OpUser))
 		if err != nil {
 			return err
 		}
 		if result.RowsAffected == 0 {
-			return errors.New("申诉状态已变化或评价 ID 不匹配")
+			return biz.ErrReviewAppealClosed
 		}
-		if param.Status == 20 {
-			if result, err := tx.ReviewInfo.WithContext(ctx).
-				Where(tx.ReviewInfo.ReviewID.Eq(param.ReviewID)).
-				Update(tx.ReviewInfo.Status, 40); err != nil {
-				return err
-			} else if result.RowsAffected == 0 {
-				ret, err := tx.ReviewInfo.WithContext(ctx).
-					Where(tx.ReviewInfo.ReviewID.Eq(param.ReviewID)).First()
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return errors.New("未查到原评价")
-				}
-				if err != nil {
-					return err
-				}
-				if ret.Status != 40 {
-					return errors.New("原评价未成功隐藏")
-				}
-			}
+		if param.Status != biz.AppealStatusApproved {
+			return nil
+		}
+
+		reviews := tx.ReviewInfo
+		review, err := reviews.WithContext(ctx).Select(reviews.ID, reviews.Status).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(reviews.ReviewID.Eq(param.ReviewID), reviews.StoreID.Eq(appeal.StoreID), reviews.DeleteAt.IsNull()).
+			First()
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return biz.ErrReviewNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if review.Status == hiddenReviewStatus {
+			return nil
+		}
+		result, err = reviews.WithContext(ctx).Where(reviews.ID.Eq(review.ID)).Update(reviews.Status, hiddenReviewStatus)
+		if err != nil {
+			return err
+		}
+		if result.RowsAffected == 0 {
+			return biz.ErrReviewNotFound
 		}
 		return nil
 	})
 	if err != nil {
 		return 0, 0, err
 	}
-
 	return param.AppealID, param.Status, nil
 }
 
 func (r *reviewRepo) ListReviewByUserID(ctx context.Context, userID int64, offset, limit int) ([]*model.ReviewInfo, error) {
 	q := r.data.Query.ReviewInfo
 	return q.WithContext(ctx).
-		Where(q.UserID.Eq(userID), q.Status.Neq(40), q.DeleteAt.IsNull()).
+		Where(q.UserID.Eq(userID), q.Status.Neq(hiddenReviewStatus), q.DeleteAt.IsNull()).
 		Order(q.ReviewID.Desc(), q.ID.Desc()).
 		Offset(offset).Limit(limit).Find()
 }
@@ -256,7 +313,7 @@ func (r *reviewRepo) filterVisibleStoreReviews(ctx context.Context, storeID int6
 	q := r.data.Query.ReviewInfo
 	visible, err := q.WithContext(ctx).
 		Select(q.ReviewID).
-		Where(q.ReviewID.In(reviewIDs...), q.StoreID.Eq(storeID), q.Status.Neq(40), q.DeleteAt.IsNull()).
+		Where(q.ReviewID.In(reviewIDs...), q.StoreID.Eq(storeID), q.Status.Neq(hiddenReviewStatus), q.DeleteAt.IsNull()).
 		Find()
 	if err != nil {
 		return nil, fmt.Errorf("verify store review visibility: %w", err)

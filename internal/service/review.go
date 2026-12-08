@@ -64,15 +64,17 @@ func (s *ReviewService) GetReview(ctx context.Context, req *pb.GetReviewRequest)
 }
 func (s *ReviewService) AuditReview(ctx context.Context, req *pb.AuditReviewRequest) (*pb.AuditReviewReply, error) {
 	param := &biz.AuditParam{
-		ReviewID: req.ReviewID,
-		OpUser:   req.OpUser,
-		Status:   req.Status,
+		ReviewID:  req.ReviewID,
+		OpUser:    req.OpUser,
+		OpReason:  req.OpReason,
+		OpRemarks: req.GetOpRemarks(),
+		Status:    req.Status,
 	}
 	err := s.uc.AuditReview(ctx, param)
 	if err != nil {
 		return nil, err
 	}
-	return &pb.AuditReviewReply{ReviewID: req.ReviewID}, nil
+	return &pb.AuditReviewReply{ReviewID: param.ReviewID, Status: param.Status}, nil
 }
 func (s *ReviewService) ReplyReview(ctx context.Context, req *pb.ReplyReviewRequest) (*pb.ReplyReviewReply, error) {
 	param := &biz.ReplyParam{
